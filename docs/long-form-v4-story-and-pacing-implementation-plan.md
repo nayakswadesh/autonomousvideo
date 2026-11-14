@@ -1,5 +1,7 @@
 # Long-form v4: story, pacing and image-led scenes — implementation plan
 
+**Writing update, 14 November 2026:** The [whole-story writing plan](long-form-whole-story-writing-plan.md) replaces this document's chapter-by-chapter writing and essential-claim coverage prescriptions for future projects and fresh structure/research replans. Existing speech/landing controls and image-led planning remain. This document retains the earlier implementation history.
+
 **Status (2026-10-19):** Production code and offline regressions implemented for both workstreams. Existing approvals and the Sun v3 project remain unchanged. A live, versioned Sun replan and human review are still pending; no paid generation was run for this change.
 
 **Story-question discovery extension:** The existing Luna research-plan request now proposes two or three testable audience questions before evidence gathering, including what evidence might contradict each one. Research investigates all candidates without choosing a winner. The existing Sol treatment request then selects one candidate on the gathered evidence, records its supporting claim IDs, rationale and limitation, and shows that choice at the structure gate. Missing or ungrounded choices fail validation instead of turning an attractive premise into an unsupported script. Older saved plans without candidates remain loadable; they retain the prior evidence-first treatment behavior unless explicitly replanned. This adds no model call. The Sun project has not been resumed.

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from autonomous_studio.domain.formats import get_format_profile, short_profile_id
 from autonomous_studio.domain.longform_policy import LongFormCreativePolicy
+from autonomous_studio.domain.presentation import PresentationSelection
 from autonomous_studio.domain.semantic import SemanticDecisionBatch
 
 
@@ -1170,7 +1171,7 @@ class LongFormChapter(Model):
     order: int = Field(ge=1)
     title: str = Field(min_length=1, max_length=120)
     purpose: str = Field(min_length=1)
-    question: str = Field(min_length=1)
+    question: str = ""
     reveal: str = Field(min_length=1)
     transition: str = ""
     target_duration: float = Field(gt=0)
@@ -1219,12 +1220,16 @@ class LongFormNarrative(Model):
     central_question: str = ""
     thesis: str = ""
     hook: str = ""
+    opening_exact: bool = False
     conclusion: str = ""
     next_video_bridge: str = ""
 
 
 class LongFormStoryDesign(Model):
-    central_tension: str = Field(min_length=15, max_length=500)
+    central_tension: str = ""
+    narrative_thread: str = ""
+    approach: str = ""
+    approach_rationale: str = ""
     payoff: str = Field(min_length=15, max_length=500)
 
 
@@ -1296,13 +1301,15 @@ class LongFormRuntimeProposal(Model):
 
 class LongFormSpec(Model):
     schema_version: Literal[2] = 2
-    story_contract_version: Literal[1, 2] = 1
+    story_contract_version: Literal[1, 2, 3] = 1
     closing_contract_version: Literal[1, 2, 3] = 1
     format: Literal["youtube_longform"] = "youtube_longform"
     brief: LongFormBrief
     narrative: LongFormNarrative = Field(default_factory=LongFormNarrative)
     story_design: LongFormStoryDesign | None = None
     story_choice: LongFormStoryChoice | None = None
+    story_factual_boundaries: list[str] = Field(default_factory=list)
+    story_user_requirements: list[str] = Field(default_factory=list)
     candidate_hooks: list[str] = Field(default_factory=list, max_length=4)
     treatment_summary: str = ""
     chapters: list[LongFormChapter] = Field(default_factory=list)
@@ -1312,6 +1319,16 @@ class LongFormSpec(Model):
 
     @model_validator(mode="after")
     def chapter_scope(self):
+        claim_sources = {
+            claim.id: set(claim.source_ids) for claim in self.brief.research.claims
+        }
+        claims = set(claim_sources)
+        sources = {source.id for source in self.brief.research.sources}
+        if (
+            self.story_contract_version == 3 and self.story_choice
+            and not set(self.story_choice.supporting_claim_ids) <= claims
+        ):
+            raise ValueError("story choice references missing research claims")
         if not self.chapters:
             return self
         if self.story_contract_version == 2:
@@ -1319,6 +1336,17 @@ class LongFormSpec(Model):
                 raise ValueError("story-first long-form treatment needs a story design")
             if any(not chapter.essential_claim_ids for chapter in self.chapters):
                 raise ValueError("story-first chapters need designated essential claims")
+        if self.story_contract_version == 3:
+            if self.story_design is None or not all(
+                value.strip() for value in (
+                    self.story_design.narrative_thread,
+                    self.story_design.approach,
+                    self.story_design.approach_rationale,
+                )
+            ):
+                raise ValueError(
+                    "whole-story direction needs a narrative thread, approach and rationale"
+                )
         ids = [chapter.id for chapter in self.chapters]
         orders = [chapter.order for chapter in self.chapters]
         if len(ids) != len(set(ids)):
@@ -1327,11 +1355,6 @@ class LongFormSpec(Model):
             raise ValueError("long-form chapters must use contiguous display order")
         if abs(sum(c.target_duration for c in self.chapters) - self.brief.duration) > 1e-5:
             raise ValueError("chapter durations must fill the long-form target duration")
-        claim_sources = {
-            claim.id: set(claim.source_ids) for claim in self.brief.research.claims
-        }
-        claims = set(claim_sources)
-        sources = {source.id for source in self.brief.research.sources}
         narration_ids: set[str] = set()
         visual_ids: set[str] = set()
         scripted = [bool(chapter.narration_blocks) for chapter in self.chapters]
@@ -1340,7 +1363,12 @@ class LongFormSpec(Model):
         for chapter in self.chapters:
             if not set(chapter.evidence_claim_ids) <= claims:
                 raise ValueError("chapter references missing research claims")
-            if not set(chapter.essential_claim_ids) <= set(chapter.evidence_claim_ids):
+            if self.story_contract_version == 3 and not set(chapter.essential_claim_ids) <= claims:
+                raise ValueError("chapter references missing essential research claims")
+            if (
+                self.story_contract_version < 3
+                and not set(chapter.essential_claim_ids) <= set(chapter.evidence_claim_ids)
+            ):
                 raise ValueError("essential chapter claims must belong to its evidence ledger")
             if self.story_contract_version == 2:
                 if len(chapter.essential_claim_ids) != len(set(chapter.essential_claim_ids)):
@@ -1419,6 +1447,7 @@ class ImageBrief(Model):
     shot_ids: list[str] = Field(min_length=1, max_length=18)
     source_type: Literal["generated", "archival"] = "generated"
     search_query: str = Field(default="", max_length=300)
+    visual_requirement: str = Field(default="", max_length=900)
 
     @model_validator(mode="after")
     def source_requirements(self):
@@ -1502,6 +1531,9 @@ class VideoProject(Model):
     longform_semantic_decisions: dict[str, SemanticDecisionBatch] = Field(default_factory=dict)
     longform_semantic_hashes: dict[str, str] = Field(default_factory=dict)
     longform_semantic_models: dict[str, str] = Field(default_factory=dict)
+    longform_presentation_selections: dict[str, dict[str, PresentationSelection]] = Field(
+        default_factory=dict
+    )
     longform_runtime_proposal: LongFormRuntimeProposal | None = None
     longform_runtime_approved_seconds: float | None = Field(default=None, gt=0)
     longform_chapters: dict[str, Artifact] = Field(default_factory=dict)

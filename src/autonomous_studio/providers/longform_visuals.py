@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import warnings
@@ -13,6 +14,7 @@ from math import floor
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlencode, urlsplit
 
+from PIL import Image, ImageOps
 from pydantic import Field, ValidationError, model_validator
 
 from autonomous_studio.domain.longform_feedback import remove_image_quotas
@@ -400,6 +402,11 @@ class VisualBeatSelection(LegacySourceTagModel):
             if not self.screen_title.strip() or self.screen_blueprint is None:
                 raise ValueError("designed beat needs a planned title and screen blueprint")
             count = len(self.reveal_cues)
+            supporting = self.screen_blueprint.supporting_copy
+            if len(supporting) > count and all(not line.strip() for line in supporting[count:]):
+                # Harmless trailing padding is not an additional reveal. Preserve
+                # every required slot, including blanks, and never discard text.
+                self.screen_blueprint.supporting_copy = supporting[:count]
             blueprint = self.screen_blueprint.to_domain()
             if len(blueprint.supporting_copy) != count or len(blueprint.graphic_intents) != count:
                 raise ValueError(
@@ -1176,7 +1183,9 @@ def _planning_chapter(chapter) -> dict:
     """Give the visual director speech and story, not the research ledger."""
     data = chapter.model_dump(
         mode="json",
-        exclude={"evidence_claim_ids", "evidence_source_ids", "visual_beats"},
+        exclude={
+            "evidence_claim_ids", "evidence_source_ids", "essential_claim_ids", "visual_beats",
+        },
     )
     for block in data["narration_blocks"]:
         block.pop("claim_ids", None)
@@ -1195,7 +1204,7 @@ def _bind_spoken_evidence(spec: LongFormSpec, draft: LongFormVisualPlanDraft) ->
                 if block.id in beat.narration_block_ids
                 for claim_id in block.claim_ids
             }
-            or set(chapter.evidence_claim_ids)
+            or (set(chapter.evidence_claim_ids) if spec.story_contract_version < 3 else set())
         )
         beat.claim_ids = claim_ids
 
@@ -1640,7 +1649,13 @@ class MockLongFormVisualPlanner:
                     if block.id in block_ids
                     for claim_id in block.claim_ids
                 }
-                claim_ids = sorted(block_claims or set(chapter.evidence_claim_ids))
+                claim_ids = sorted(
+                    block_claims
+                    or (
+                        set(chapter.evidence_claim_ids)
+                        if spec.story_contract_version < 3 else set()
+                    )
+                )
                 beats.append(
                     VisualBeatDraft(
                         id=beat_id,
@@ -1765,11 +1780,152 @@ class MockAuthenticMediaDiscovery:
         )
 
 
+class UnusableArchivalCandidate(ValueError):
+    """Local media validation rejected this candidate, not the review service."""
+
+
 class WikimediaCommonsDiscovery:
     endpoint = "https://commons.wikimedia.org/w/api.php"
 
-    def __init__(self, http):
+    def __init__(self, http, *, verifier=None, review_path=None):
         self.http = http
+        self.verifier = verifier
+        self.review_path = review_path
+        self.visual_context = {}
+
+    def set_visual_context(self, draft):
+        """Use existing planner decisions, never ask for another description."""
+        self.visual_context = {
+            request.id: [
+                {"purpose": beat.purpose, "hook_headline": beat.hook_headline,
+                 "opening": beat.id == draft.beats[0].id,
+                 "narration_anchor": beat.narration_anchor}
+                for beat in draft.beats if beat.id in request.beat_ids
+            ]
+            for request in draft.assets if request.kind == "authentic_image"
+        }
+
+    def _review_requirement(self, request, spec):
+        scenes = self.visual_context.get(request.id, [])
+        if not scenes and spec is not None:
+            beats = [beat for chapter in spec.chapters for beat in chapter.visual_beats]
+            scenes = [
+                {"purpose": beat.purpose, "hook_headline": beat.hook_headline,
+                 "opening": bool(beats and beat.id == beats[0].id),
+                 "narration_anchor": beat.narration_anchor}
+                for beat in beats if beat.id in request.beat_ids
+            ]
+        direction = request.fallback_direction
+        requirement = (
+            "The intended subject itself must be clearly visible, not merely an activity, "
+            "printed page, person or equipment associated with it. Match the scene purpose "
+            "without pretending that an illustrative photograph documents the narrated event. "
+            "The image need not depict every spoken detail. "
+        )
+        if any(scene["opening"] for scene in scenes):
+            requirement += (
+                "This is the opening visual and thumbnail source: the intended subject must "
+                "be a prominent focal point, identifiable at small size, with a composition "
+                "that supports the hook. A background or hidden subject is insufficient. "
+            )
+        return requirement + json.dumps({
+            "requested_subject": direction.focal_subject if direction else request.search_query,
+            "search_query": request.search_query, "scenes": scenes,
+        }, ensure_ascii=False)
+
+    def _record_review(self, review):
+        if self.review_path is None:
+            return
+        records = json.loads(self.review_path.read_text(encoding="utf-8")) if (
+            self.review_path.exists()
+        ) else {"schema_version": 1, "candidates": []}
+        records["candidates"].append(review)
+        write_json(self.review_path, records)
+
+    async def _review_picture(self, page, preview_url, review):
+        """Use a bounded original when a reduced preview lacks review resolution."""
+        async def read_picture(url):
+            if urlsplit(url).scheme != "https":
+                raise UnusableArchivalCandidate("candidate image requires HTTPS")
+            content = await self.http.get(
+                url, {"User-Agent": "AutonomousStudio/1.0 (visual review)"},
+                timeout=60, service="Wikimedia Commons media", attempts=2,
+            )
+            if len(content) > 25_000_000:
+                raise UnusableArchivalCandidate("candidate image exceeds the source cap")
+            try:
+                with Image.open(io.BytesIO(content)) as opened:
+                    if opened.format not in {"JPEG", "PNG"}:
+                        raise UnusableArchivalCandidate("candidate image format is unsupported")
+                    opened.load()
+                    return opened.convert("RGB")
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                if isinstance(exc, UnusableArchivalCandidate):
+                    raise
+                raise UnusableArchivalCandidate("candidate image cannot be decoded") from exc
+
+        picture = await read_picture(preview_url)
+        review["preview_dimensions"] = list(picture.size)
+        review["review_image_source"] = "preview"
+        if min(picture.size) < 400:
+            info = (page.get("imageinfo") or [{}])[0]
+            original_url = info.get("url")
+            if not original_url or original_url == preview_url:
+                raise UnusableArchivalCandidate("candidate preview is too small; no distinct original available")
+            if (info.get("size") or 0) > 25_000_000:
+                raise UnusableArchivalCandidate("candidate original exceeds the source cap")
+            review["review_image_source"] = "original"
+            review["review_image_url"] = original_url
+            picture = await read_picture(original_url)
+            if min(picture.size) < 400:
+                raise UnusableArchivalCandidate("candidate original is too small for visual review")
+        review["review_source_dimensions"] = list(picture.size)
+        # The bounded review canvas is a presentation transform, not a second
+        # source-resolution check. Wide sources can legitimately fit below 400px high.
+        return ImageOps.contain(picture, (960, 540))
+
+    async def _review_candidate(self, request, spec, page, metadata, preview_url, source_page):
+        requirement = self._review_requirement(request, spec)
+        review = {
+            "asset_id": request.id, "requirement": requirement,
+            "title": _field(metadata, "ObjectName") or _plain(page.get("title")),
+            "source_page": source_page, "preview_url": preview_url, "status": "checking",
+        }
+        self._record_review(review)
+        try:
+            picture = await self._review_picture(page, preview_url, review)
+        except UnusableArchivalCandidate as exc:
+            review.update(status="rejected", reason=str(exc),
+                          rejection_kind="candidate_media_invalid")
+            self._record_review(review)
+            return False
+        except Exception as exc:
+            review.update(status="error", error_type=type(exc).__name__,
+                          error_kind=getattr(exc, "kind", None),
+                          http_status=getattr(exc, "status", None))
+            self._record_review(review)
+            raise RuntimeError(
+                f"{request.id}: archival candidate media acquisition failed ({type(exc).__name__})"
+            ) from exc
+        try:
+            decision = await self.verifier.verify(picture, requirement, {
+                "title": review["title"],
+                "description": _field(metadata, "ImageDescription")[:1200],
+                "source_page": source_page,
+            })
+        except Exception as exc:
+            review["status"] = "error"
+            review["error_type"] = type(exc).__name__
+            review["error_kind"] = getattr(exc, "kind", None)
+            review["http_status"] = getattr(exc, "status", None)
+            self._record_review(review)
+            raise RuntimeError(
+                f"{request.id}: archival candidate visual review failed ({type(exc).__name__})"
+            ) from exc
+        review.update(status="accepted" if decision.matched else "rejected",
+                      reason=decision.reason, model=self.verifier.model)
+        self._record_review(review)
+        return decision.matched
 
     @staticmethod
     def _queries(search_query: str) -> list[str]:
@@ -1977,6 +2133,10 @@ class WikimediaCommonsDiscovery:
     async def discover(
         self, request: AuthenticRequestDraft, spec: LongFormSpec
     ) -> AuthenticMediaCandidate:
+        if spec is not None and self.verifier is None:
+            raise RuntimeError("Long-form archival visual verification is unavailable")
+        checked = 0
+        seen = set()
         for query in self._queries(request.search_query):
             params = {
                 "action": "query",
@@ -2003,6 +2163,19 @@ class WikimediaCommonsDiscovery:
                 page, metadata, license_info, preview_url, source_page = candidate
                 if not self._relevant(page, metadata, request.search_query):
                     continue
+                if self.verifier is not None:
+                    if source_page in seen:
+                        continue
+                    seen.add(source_page)
+                    if checked >= 3:
+                        raise ValueError(
+                            "No visually suitable image in the three-candidate shortlist"
+                        )
+                    checked += 1
+                    if not await self._review_candidate(
+                        request, spec, page, metadata, preview_url, source_page,
+                    ):
+                        continue
                 license_name, license_url = license_info
                 creator = _field(metadata, "Artist") or _field(metadata, "Credit")
                 creator = creator or "Unknown creator"
@@ -2029,7 +2202,7 @@ def _safe_generated_fallback(prompt: str) -> bool:
     """An archive lookup instruction is not a prompt to invent historical evidence."""
     lower = prompt.casefold()
     return not any(
-        phrase in lower
+        re.search(r"\b" + re.escape(phrase), lower) is not None
         for phrase in (
             "search ",
             "source ",

@@ -31,6 +31,7 @@ class TelegramWorker:
         self.tasks = {}
         self.youtube = youtube
         self.upload_tasks = {}
+        self.analytics_tasks = {}
 
     def youtube_publisher(self):
         if self.youtube is None:
@@ -89,6 +90,44 @@ class TelegramWorker:
                 f"{result['channel_title']}. "
                 f"Expires at {result['expires_at_utc'] or 'an unspecified time'} (UTC). "
                 "No video was uploaded."
+            )
+
+    async def collect_youtube_analytics(self, project_id):
+        try:
+            from autonomous_studio.providers.youtube_analytics import YouTubeAnalyticsCollector
+
+            collector = YouTubeAnalyticsCollector(self.repo)
+            result = await asyncio.to_thread(
+                collector.collect, project_id, trigger="telegram"
+            )
+            report = collector.report(project_id)
+            latest = report["latest"] or {}
+            totals = report["totals"]
+            proxy = totals.get("engaged_view_proxy_percentage")
+            proxy_text = f"{proxy:.1f}%" if proxy is not None else "unavailable"
+            message = (
+                f"YouTube analytics refreshed for {project_id}.\n"
+                f"Views: {latest.get('views', 'unavailable')}\n"
+                f"Engaged views: {totals.get('engaged_views') or 'unavailable'}\n"
+                f"Average viewed: {totals.get('average_view_percentage') or 'unavailable'}\n"
+                f"Likes: {latest.get('likes', 'unavailable')} | "
+                f"Comments: {latest.get('comments', 'unavailable')} | "
+                f"Shares: "
+                f"{totals.get('shares') if totals.get('shares') is not None else 'unavailable'}\n"
+                f"Engaged/views proxy: {proxy_text}\n"
+                f"Collection status: {result['status']}. Detailed report is in the project root."
+            )
+            if result["warnings"]:
+                message += "\nSome delayed or unavailable reports were recorded as warnings."
+            await self.adapter.text(message)
+        except (ValueError, RuntimeError, OSError) as exc:
+            await self.adapter.text(
+                f"Could not collect YouTube analytics for {project_id}: {str(exc)[:500]}"
+            )
+        except Exception:
+            await self.adapter.text(
+                f"Could not collect YouTube analytics for {project_id}. No production project "
+                "state was changed; inspect the analytics status locally."
             )
 
     @property
@@ -631,6 +670,36 @@ class TelegramWorker:
                         "Refreshing saved YouTube access token; no upload will start."
                     )
                     await self.refresh_youtube_authorization()
+                elif text.startswith("/analytics "):
+                    parts = text.split()
+                    if len(parts) != 2:
+                        raise ValueError("use /analytics <project-id>")
+                    project_id = parts[1]
+                    self.repo.load(project_id)
+                    active = self.analytics_tasks.get(project_id)
+                    if active and not active.done():
+                        raise ValueError("analytics collection is already running for this project")
+                    await self.adapter.text(
+                        f"YouTube analytics collection queued for {project_id}."
+                    )
+                    self.analytics_tasks[project_id] = asyncio.create_task(
+                        self.collect_youtube_analytics(project_id)
+                    )
+                elif text == "/analyticsstatus":
+                    from autonomous_studio.providers.youtube_analytics import (
+                        YouTubeAnalyticsCollector,
+                    )
+
+                    status = YouTubeAnalyticsCollector(self.repo).status()
+                    last = status["last_run"]
+                    await self.adapter.text(
+                        "YouTube analytics database is ready.\nLast collection: "
+                        + (
+                            f"{last['started_at']} — {last['status']}"
+                            if last
+                            else "none"
+                        )
+                    )
                 elif text.startswith("/retry "):
                     project_id = text.split()[1]
                     self.studio.request_retry(project_id, actor=actor)
@@ -666,6 +735,8 @@ class TelegramWorker:
                         "/closedcaption yes|no (alias: /closed-caption)\n"
                         "/uploadyoutubeshorts <completed-project-id>\n"
                         "/refreshyoutubeauth (renew saved YouTube access token)\n"
+                        "/analytics <uploaded-project-id>\n"
+                        "/analyticsstatus\n"
                         "/settings\n"
                         "/status <project-id>\n"
                         "/retry <project-id>\n/revise <project-id> <version> <feedback>\n"
@@ -696,6 +767,13 @@ class TelegramWorker:
             self.repo.set_runtime(self.prefix + ":offset", update["update_id"] + 1)
 
     async def work(self, launch=True):
+        for project_id, task in list(self.analytics_tasks.items()):
+            if task.done():
+                try:
+                    task.result()
+                except Exception:
+                    pass
+                del self.analytics_tasks[project_id]
         for project_id, task in list(self.upload_tasks.items()):
             if task.done():
                 try:
@@ -802,5 +880,7 @@ class TelegramWorker:
                         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
                     if self.upload_tasks:
                         await asyncio.gather(*self.upload_tasks.values(), return_exceptions=True)
+                    if self.analytics_tasks:
+                        await asyncio.gather(*self.analytics_tasks.values(), return_exceptions=True)
                     await self.work(launch=False)
                     return

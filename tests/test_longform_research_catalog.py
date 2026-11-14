@@ -118,6 +118,9 @@ def test_research_conversion_uses_same_luna_call_and_fails_closed_on_orphan(tmp_
     research = asyncio.run(OpenAILongFormResearch(client).research(brief, plan))
     assert len(http.calls) == 2
     assert all(call["model"] == "gpt-6-luna" for call in http.calls)
+    assert "not only conclusions" in http.calls[0]["input"]
+    assert "Never invent reactions, failed experiments" in http.calls[0]["input"]
+    assert "do not compress away the explanatory journey" in http.calls[1]["input"]
     assert [source.id for source in research.sources] == ["s1", "s2"]
     claim_schema = http.calls[1]["text"]["format"]["schema"]["$defs"]["QualitativeClaim"]
     assert claim_schema["properties"]["source_ids"]["items"]["enum"] == ["s1", "s2"]

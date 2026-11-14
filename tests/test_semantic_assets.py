@@ -108,6 +108,8 @@ def test_unregistered_symbols_are_resolved_before_scene_validation():
     "concept",
     [
         "refinery distillation tower",
+        "Person, Moving out of the cold",
+        "Anonymous people wearing dry coverings",
         (
             "A detailed primitive meteorite fragment with one small calcium-aluminium-rich "
             "inclusion visible within the material; retain the whole fragment beside a "
@@ -161,9 +163,22 @@ def test_generated_illustration_is_budgeted_receipted_and_reused(
     assert len(calls) == 1
     assert calls[0][1]["model"] == "gpt-image-2.5-flare"
     assert concept in calls[0][1]["prompt"]
+    assert "non-identifiable people performing the requested action are allowed" in calls[0][1]["prompt"]
+    assert "recognizable real individuals" in calls[0][1]["prompt"]
     assert asyncio.run(resolver.resolve(f"illustrate:{concept}")) == asset_id
     assert len(calls) == 1
     assert asyncio.run(resolver.resolve("illustrate:another custom machine")) is None
+
+
+@pytest.mark.parametrize("concept", [
+    "illustrate:archival photograph of a workshop",
+    "illustrate:Historical portrait",
+    "illustrate:Scanned manuscript",
+])
+def test_documentary_material_remains_excluded_from_diagram_cutouts(concept):
+    # No HTTP client: these exclusions must still stop before an API request.
+    resolver = SemanticIllustrations(SimpleNamespace(), SimpleNamespace(pipeline="live"))
+    assert asyncio.run(resolver.resolve(concept)) is None
 
 
 def test_failed_illustration_is_not_silently_replaced_or_rebought(tmp_path, monkeypatch):

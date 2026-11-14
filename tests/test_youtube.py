@@ -34,6 +34,38 @@ class FakeYouTube:
         return {"items": []}
 
 
+def test_legacy_upload_scope_remains_usable_until_analytics_reauthorization(
+    tmp_path, monkeypatch
+):
+    from google.oauth2.credentials import Credentials
+
+    from autonomous_studio.providers.youtube import YOUTUBE_SCOPES
+
+    token = tmp_path / "token.json"
+    token.write_text("saved token", encoding="utf-8")
+    monkeypatch.setattr(
+        "autonomous_studio.providers.youtube.oauth_paths",
+        lambda: (tmp_path / "client.json", token, tmp_path / "channel.json"),
+    )
+
+    class ExistingCredentials:
+        expired = False
+        valid = True
+
+        def has_scopes(self, scopes):
+            return "https://www.googleapis.com/auth/yt-analytics.readonly" not in scopes
+
+    monkeypatch.setattr(
+        Credentials,
+        "from_authorized_user_file",
+        lambda *args, **kwargs: ExistingCredentials(),
+    )
+    client = GoogleYouTubeClient()
+    assert client._credentials().valid is True
+    with pytest.raises(ValueError, match="permissions required"):
+        client._credentials(YOUTUBE_SCOPES)
+
+
 def test_manual_token_refresh_verifies_channel_before_saving(tmp_path, monkeypatch):
     import googleapiclient.discovery
     from google.oauth2.credentials import Credentials
@@ -265,6 +297,9 @@ def test_upload_uses_final_selected_thumbnail_not_earlier_candidate(tmp_path, br
     assert client.thumbnails[0][1].read_bytes() == selected.read_bytes()
     assert upload.source_sha256["thumbnail"] == digest(selected)
     assert (root / "youtube-metadata.json").read_bytes() == metadata_before
+    selection = diagnostic_records(studio.repo, project.id)[0]
+    assert selection["thumbnail_artifact_id"] == artifact.id
+    assert selection["thumbnail_artifact_sha256"] == digest(selected)
 
 
 def test_upload_rejects_thumbnail_that_differs_from_final_selection(tmp_path, brief):
@@ -299,3 +334,140 @@ def test_google_upload_requests_the_paid_placement_part(tmp_path, monkeypatch):
     assert client.upload_video(video, body)["id"] == "test-video"
     assert calls[0]["part"] == "snippet,status,paidProductPlacementDetails"
     assert calls[0]["body"] == body
+
+
+def diagnostic_records(repo, project_id):
+    path = repo.project_dir(project_id) / "youtube-upload-diagnostics.jsonl"
+    return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+
+class ObservedYouTube(FakeYouTube):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.calls = []
+
+    def upload_video(self, video, body):
+        self.calls.append("video_upload")
+        return super().upload_video(video, body)
+
+    def video_state(self, video_id):
+        self.calls.append("video_state")
+        return {"items": [{"id": video_id,
+            "status": {"uploadStatus": "uploaded", "privacyStatus": "private"},
+            "processingDetails": {"processingStatus": "processing",
+                                  "thumbnailsAvailability": "inProgress"},
+            "contentDetails": {"hasCustomThumbnail": False},
+            "snippet": {"description": "DO_NOT_LOG_THIS", "thumbnails": {
+                "high": {"url": "https://i.ytimg.com/vi/test/hqdefault.jpg",
+                         "width": 480, "height": 360},
+                "shortsAspectRatio": {"url": "https://i.ytimg.com/vi/test/short.jpg",
+                                      "width": 720, "height": 1280}}}}]}
+
+    def set_thumbnail(self, video_id, thumbnail):
+        self.calls.append("thumbnail_set")
+        super().set_thumbnail(video_id, thumbnail)
+        return {"kind": "youtube#thumbnailSetResponse", "etag": "test-etag",
+                "credentials": "DO_NOT_LOG_THIS", "items": [{"high": {
+                    "url": "https://i.ytimg.com/vi/test/hqdefault_custom.jpg",
+                    "width": 1280, "height": 720}}]}
+
+
+def test_thumbnail_diagnostics_capture_order_identity_and_processing_without_waiting(tmp_path, brief):
+    from autonomous_studio.storage.repository import digest
+
+    studio, project = completed_project(tmp_path, brief)
+    client = ObservedYouTube()
+    upload = YouTubePublisher(studio.repo, client).publish(project.id)
+    assert upload.status == "uploaded"
+    assert client.calls == ["video_upload", "video_state", "thumbnail_set", "video_state"]
+    records = diagnostic_records(studio.repo, project.id)
+    assert [r["event"] for r in records] == [
+        "publication_files_verified", "video_upload_started", "video_upload_returned",
+        "video_state_observed", "thumbnail_request_started", "thumbnail_request_returned",
+        "video_state_observed"]
+    selected = records[0]
+    assert selected["thumbnail_artifact_id"] == project.publication.thumbnail_artifact_id
+    assert selected["thumbnail_artifact_sha256"] == selected["thumbnail_file_sha256"]
+    assert selected["thumbnail_file_sha256"] == digest(client.thumbnails[0][1])
+    assert records[3]["items"][0]["processing"]["processingStatus"] == "processing"
+    assert records[3]["items"][0]["has_custom_thumbnail"] is False
+    assert records[3]["items"][0]["thumbnails"]["shortsAspectRatio"]["width"] == 720
+    assert records[5]["items"][0]["high"]["width"] == 1280
+    assert records[5]["visual_match_verified"] is False
+    assert "DO_NOT_LOG_THIS" not in json.dumps(records)
+    assert all(r["upload_id"] == upload.id and r["timestamp_utc"] for r in records)
+    YouTubePublisher(studio.repo, client).publish(project.id)
+    assert len(client.uploads) == len(client.thumbnails) == 1
+
+
+def test_readback_failure_does_not_retry_or_fail_thumbnail_upload(tmp_path, brief):
+    studio, project = completed_project(tmp_path, brief)
+    client = ObservedYouTube()
+
+    def broken(video_id):
+        raise RuntimeError("DO_NOT_LOG_SECRET")
+
+    client.video_state = broken
+    result = YouTubePublisher(studio.repo, client).publish(project.id)
+    assert result.status == "uploaded"
+    assert len(client.uploads) == len(client.thumbnails) == 1
+    records = diagnostic_records(studio.repo, project.id)
+    failures = [r for r in records if r["event"] == "video_state_observation_failed"]
+    assert len(failures) == 2
+    assert "DO_NOT_LOG_SECRET" not in json.dumps(records)
+
+
+def test_thumbnail_failure_logs_structured_error_and_retry_preserves_video(tmp_path, brief):
+    from googleapiclient.errors import HttpError
+    from httplib2 import Response
+
+    studio, project = completed_project(tmp_path, brief)
+    error = HttpError(Response({"status": "403"}), json.dumps({"error": {
+        "message": "DO_NOT_LOG_SECRET", "errors": [{"reason": "forbidden"}]
+    }}).encode(), uri="https://example.test/?token=DO_NOT_LOG_SECRET")
+    client = ObservedYouTube(thumbnail_error=error)
+    publisher = YouTubePublisher(studio.repo, client)
+    assert publisher.publish(project.id).status == "uploaded_thumbnail_failed"
+    records = diagnostic_records(studio.repo, project.id)
+    failure = next(r for r in records if r["event"] == "thumbnail_request_failed")
+    assert failure["error"] == {"type": "HttpError", "http_status": 403,
+                                "reasons": ["forbidden"]}
+    assert "DO_NOT_LOG_SECRET" not in json.dumps(records)
+    client.thumbnail_error = None
+    assert publisher.publish(project.id).status == "uploaded"
+    assert len(client.uploads) == 1 and len(client.thumbnails) == 2
+    assert any(r.get("action") == "thumbnail_only" for r in diagnostic_records(studio.repo, project.id))
+
+
+def test_google_processing_readback_is_a_read_only_videos_list(monkeypatch):
+    calls = []
+
+    class Service:
+        def videos(self):
+            return self
+
+        def list(self, **kwargs):
+            calls.append(kwargs)
+            return self
+
+        def execute(self):
+            return {"items": []}
+
+    client = GoogleYouTubeClient()
+    monkeypatch.setattr(client, "_service", lambda: Service())
+    assert client.video_state("video-123") == {"items": []}
+    assert calls == [{"part": "snippet,status,processingDetails,contentDetails",
+                      "id": "video-123", "maxResults": 1}]
+
+
+def test_diagnostic_lock_contention_does_not_break_upload(tmp_path, brief, monkeypatch):
+    from types import SimpleNamespace
+
+    studio, project = completed_project(tmp_path, brief)
+    publisher = YouTubePublisher(studio.repo, FakeYouTube())
+
+    def busy(*args):
+        raise RuntimeError("project is busy in another process; retry later")
+
+    monkeypatch.setattr(studio.repo, "lock", busy)
+    publisher._diagnostic(project.id, SimpleNamespace(project_version=1, id="test"), "test")

@@ -157,7 +157,9 @@ def test_research_plan_tests_story_questions_before_treatment_selection():
     assert len(result.story_questions) == 2
     assert result.story_questions[0].contrary_evidence_to_check
     assert client.calls[0][0] == "gpt-6-luna"
-    assert "Do not choose the winner yet" in client.calls[0][1]
+    assert "Do not choose a winner yet" in client.calls[0][1]
+    assert "explanatory journey" in client.calls[0][1]
+    assert "no documented discovery narrative exists" in client.calls[0][1]
 
 
 def test_story_choice_is_grounded_and_explained_at_treatment_gate():
@@ -193,6 +195,45 @@ def test_treatment_rejects_unsubstantiated_story_choice(invalid_choice):
             brief, StoryFirstTreatmentDraft.model_validate(payload),
             story_contract_version=2, plan=plan,
         )
+
+
+def test_story_support_without_chapter_assignment_is_a_visible_warning(caplog):
+    from autonomous_studio.domain.models import Approval, VideoProject
+
+    brief, plan, treatment, _ = fixture_story()
+    background = brief.research.claims[0].model_copy(update={"id": "background-summary"})
+    brief.research.claims.append(background)
+    payload = treatment_payload(treatment)
+    payload["story_choice"]["supporting_claim_ids"].append(background.id)
+    result = treatment_spec(brief, StoryFirstTreatmentDraft.model_validate(payload),
+                            story_contract_version=2, plan=plan)
+    assert "Evidence mapping warning: background-summary" in caplog.text
+    assert background.id in result.story_choice.supporting_claim_ids
+    assert all(background.id not in ch.evidence_claim_ids for ch in result.chapters)
+    assert "Evidence mapping warning: background-summary" in Studio._longform_treatment_text(result)
+    # Exercise the real Telegram review formatter without any API calls.
+    project = VideoProject(id="abcdef123456", spec=result)
+    approval = Approval(id="mapping-review", project_id=project.id, gate="treatment",
+                        version=1, artifact_ids=[])
+    assert "Evidence mapping warning: background-summary" in review_message(project, approval).text
+
+
+@pytest.mark.parametrize("defect", ["missing_claim", "essential_outside_ledger", "missing_source", "empty_evidence"])
+def test_cross_list_warning_does_not_relax_other_evidence_checks(defect):
+    brief, plan, treatment, _ = fixture_story()
+    payload = treatment_payload(treatment)
+    chapter = payload["chapters"][0]
+    if defect == "missing_claim":
+        chapter["evidence_claim_ids"].append("not-researched")
+    elif defect == "essential_outside_ledger":
+        chapter["essential_claim_ids"] = ["not-in-chapter"]
+    elif defect == "missing_source":
+        chapter["evidence_source_ids"] = ["not-a-source"]
+    else:
+        chapter["evidence_claim_ids"] = []
+    with pytest.raises(ValueError):
+        treatment_spec(brief, StoryFirstTreatmentDraft.model_validate(payload),
+                       story_contract_version=2, plan=plan)
 
 
 def test_older_research_plan_without_story_questions_remains_loadable():
@@ -269,8 +310,8 @@ def audit_payload(*, factual_status="pass"):
 def test_new_live_topic_pins_story_contract_without_migrating_old_projects(tmp_path):
     studio = Studio(tmp_path, settings=Settings(api_key="test"))
     new = studio.create_longform_topic("How the Moon formed")
-    assert new.spec.story_contract_version == 2
-    assert Studio(tmp_path).repo.load(new.id).spec.story_contract_version == 2
+    assert new.spec.story_contract_version == 3
+    assert Studio(tmp_path).repo.load(new.id).spec.story_contract_version == 3
 
     old = studio.create(load_brief(EXAMPLE))
     saved = old.spec.model_dump(mode="json")
@@ -293,24 +334,55 @@ def test_new_topic_keeps_story_contract_through_treatment_and_script_gates(tmp_p
     created = studio.create_longform_topic("How the Moon formed")
     treatment = asyncio.run(studio.run(created.id))
     assert treatment.state == State.TREATMENT_APPROVAL
-    assert treatment.spec.story_contract_version == 2
+    assert treatment.spec.story_contract_version == 3
     assert treatment.spec.story_design is not None
-    assert all(chapter.essential_claim_ids for chapter in treatment.spec.chapters)
-    treatment_review = review_message(treatment, treatment.pending()).text
-    assert "Candidate story questions:" in treatment_review
-    assert "Chosen story question:" in treatment_review
-    assert "Why this angle:" in treatment_review
-    assert treatment.spec.narrative.central_question in treatment_review
-    assert "Central tension:" in treatment_review
-    assert "Payoff:" in treatment_review
-    assert "Essential evidence:" in treatment_review
+    assert treatment.spec.story_choice is None
+    assert treatment.spec.narrative.central_question == ""
+    assert not treatment.spec.narrative.opening_exact
+    assert all(not chapter.essential_claim_ids and chapter.question == ""
+               for chapter in treatment.spec.chapters)
+    for treatment_review in (
+        review_message(treatment, treatment.pending()).text,
+        Studio._longform_treatment_text(treatment.spec),
+    ):
+        for label in ("Opening proposal:", "Approach:", "Narrative thread:",
+                      "Approach rationale:", "Payoff:"):
+            assert label in treatment_review
+        assert treatment.spec.narrative.hook in treatment_review
+        for label in ("Candidate hooks:", "No alternatives supplied", "Chosen hook:",
+                      "Candidate story questions:", "Chosen story question:",
+                      "Central question:", "Central tension:", "Essential evidence:",
+                      "Essential claims:"):
+            assert label not in treatment_review
 
     studio.decide(created.id, "treatment", "approve", actor="test")
     scripted = asyncio.run(studio.run(created.id))
     assert scripted.state == State.SCRIPT_APPROVAL
-    assert scripted.spec.story_contract_version == 2
+    assert scripted.spec.story_contract_version == 3
     assert scripted.longform_continuity.passed
-    assert OfflineStudio(tmp_path).repo.load(created.id).spec.story_contract_version == 2
+    assert OfflineStudio(tmp_path).repo.load(created.id).spec.story_contract_version == 3
+
+
+@pytest.mark.parametrize("closing_version", [1, 2, 3])
+def test_treatment_review_respects_closing_contract_version(closing_version):
+    _, _, treatment, _ = fixture_story()
+    treatment.closing_contract_version = closing_version
+    ending = treatment.engagement_ending
+    ending.comment_question = "Which observation changed your understanding?"
+    ending.like_prompt = "Like this story."
+    ending.share_prompt = "Share it with a curious friend."
+    ending.subscribe_reason = "Subscribe for the next explanation."
+    text = Studio._longform_treatment_text(treatment)
+    assert f"Comment question: {ending.comment_question}" in text
+    assert f"Subscribe: {ending.subscribe_reason}" in text
+    if closing_version == 3:
+        assert f"Like: {ending.like_prompt}" in text
+        assert f"Share: {ending.share_prompt}" in text
+        assert "Like/share:" not in text
+        assert text.index("Comment question:") < text.index("Like:") < text.index("Share:") < text.index("Subscribe:")
+    else:
+        assert f"Like/share: {ending.like_and_share_prompt}" in text
+        assert text.index("Subscribe:") < text.index("Like/share:")
 
 
 def test_story_first_treatment_designates_only_essential_claims():
@@ -375,6 +447,28 @@ def test_story_first_writer_and_luna_audit_share_contract_and_persist_dimensions
     assert "narrative_momentum" in client.calls[-1][1]
     assert "essential_claim_ids_by_chapter" in client.calls[-1][1]
     assert "research_roles" in script_editorial_contract(result)
+    assert len(client.calls) == len(scripted.chapters) + 2
+    assert "existing purpose, question, reveal and transition fields" in client.calls[0][1]
+    assert "Opening chapter: after the exact hook" in client.calls[1][1]
+    assert all(
+        "Opening chapter: after the exact hook" not in call[1]
+        for call in client.calls[2:-1]
+    )
+    assert all(
+        "Introduce background where the explanation needs it" in call[1]
+        for call in client.calls[1:-1]
+    )
+    assert "specific weak passages as advisory warnings" in client.calls[-1][1]
+    assert "not blocking errors" in client.calls[-1][1]
+    assert "fewer explanatory turns developed fully" in client.calls[0][1]
+    for call in client.calls[1:-1]:
+        assert "Use delivery_direction for concise vocal performance" in call[1]
+        assert "no fixed idea quota" in call[1]
+        assert "Do not stack several conceptual distinctions" in call[1]
+        assert "Never omit uncertainty that changes" in call[1]
+        assert "not an editorial task" in call[1]
+    assert "Cognitive density" in client.calls[-1][1]
+    assert "not newcomer_clarity errors" in client.calls[-1][1]
 
 
 def test_repetition_only_luna_audit_allows_script_review_without_rewriting():

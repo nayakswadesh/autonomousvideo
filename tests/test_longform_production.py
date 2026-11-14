@@ -517,7 +517,10 @@ def test_treatment_restart_does_not_reuse_previous_cut(tmp_path):
     assert fresh.pending().gate == "treatment"
 
 
-def test_research_restart_replans_from_original_brief_without_erasing_prior_version(tmp_path):
+@pytest.mark.parametrize("failed_stage", [False, True])
+def test_research_restart_replans_from_original_brief_without_erasing_prior_version(
+    tmp_path, failed_stage,
+):
     studio = Studio(tmp_path)
     original = load_brief(EXAMPLE)
     original_policy = original.duration_policy.model_copy(deep=True)
@@ -533,6 +536,12 @@ def test_research_restart_replans_from_original_brief_without_erasing_prior_vers
         id="old-review", project_id=project.id, gate="prototype",
         version=1, artifact_ids=[],
     ))
+    if failed_stage:
+        project.approvals[0].decision = "approve"
+        project.state = State.LONGFORM_VISUAL_PLANNING
+        project.last_error = "A visual draft failed validation"
+        project.last_error_code = "provider_validation"
+        project.longform_visual_plan_attempts = 1
     studio.repo.save(project, "test_prior_cut", {})
 
     fresh = studio.revise(
@@ -544,9 +553,11 @@ def test_research_restart_replans_from_original_brief_without_erasing_prior_vers
     assert fresh.spec.brief.duration_policy.maximum_seconds == (
         original_policy.maximum_seconds
     )
-    assert fresh.spec.story_contract_version == 2
+    assert fresh.spec.story_contract_version == 3
     assert fresh.longform_research_plan is None
-    assert fresh.approvals[0].decision == "revise"
+    assert fresh.approvals[0].decision == ("approve" if failed_stage else "revise")
+    assert fresh.last_error is None
+    assert fresh.longform_visual_plan_attempts == 0
     assert any(item.role == "brief" and item.version == 1 for item in fresh.artifacts)
     assert fresh.creation_settings["fresh_media_epoch"]
 
@@ -554,4 +565,6 @@ def test_research_restart_replans_from_original_brief_without_erasing_prior_vers
     assert next_gate.state == State.TREATMENT_APPROVAL
     assert next_gate.version == 2
     assert len(next_gate.longform_research_plan.story_questions) >= 2
-    assert next_gate.spec.story_choice is not None
+    assert next_gate.spec.story_choice is None
+    assert next_gate.spec.story_design.narrative_thread
+    assert next_gate.spec.story_design.approach

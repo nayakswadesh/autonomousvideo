@@ -1,0 +1,265 @@
+{
+  "provider_calls_made": 0,
+  "projects": [
+    {
+      "project_id": "4b6d143e0d39",
+      "version": 1,
+      "created_at": "2026-11-12T14:04:32.775776+00:00",
+      "title": "\"The main stages of frog metamorphosis and its key changes during the transformation\"",
+      "chapter_count": 2,
+      "script_words": 602,
+      "writing_requests": [
+        {
+          "response_id": "resp_092d9cac1290051a006af5eada85bc87d284184577b523f3e2",
+          "model": "gpt-6.1-sol",
+          "chapter_id": "chapter_1",
+          "input_tokens": 4695,
+          "cached_input_tokens": 0,
+          "output_tokens": 986,
+          "reasoning_tokens": 185,
+          "response_characters": 3576,
+          "cache_hit": false,
+          "artifact": "projects\\live\\4b6d143e0d39\\artifacts\\v001-longform_scripting-51bfc777\\longform-script-provider-responses.json"
+        },
+        {
+          "response_id": "resp_04d801203479112b006af5ebad4ac887d2bf3943304934b100",
+          "model": "gpt-6.1-sol",
+          "chapter_id": "chapter_2",
+          "input_tokens": 4919,
+          "cached_input_tokens": 0,
+          "output_tokens": 1059,
+          "reasoning_tokens": 419,
+          "response_characters": 3099,
+          "cache_hit": false,
+          "artifact": "projects\\live\\4b6d143e0d39\\artifacts\\v001-longform_scripting-51bfc777\\longform-script-provider-responses.json"
+        }
+      ],
+      "writing_totals": {
+        "input_tokens": 9614,
+        "cached_input_tokens": 0,
+        "output_tokens": 2045,
+        "reasoning_tokens": 604,
+        "response_characters": 6675
+      },
+      "writing_receipts_available": true,
+      "audit_requests": [
+        {
+          "response_id": "resp_0521c29958512582006af5ebca100887d28ff8c797a559f415",
+          "model": "gpt-6-luna",
+          "chapter_id": null,
+          "input_tokens": 10889,
+          "cached_input_tokens": 0,
+          "output_tokens": 1102,
+          "reasoning_tokens": 461,
+          "response_characters": 3000,
+          "cache_hit": false,
+          "artifact": "projects\\live\\4b6d143e0d39\\artifacts\\v001-longform_scripting-51bfc777\\longform-script-provider-responses.json"
+        }
+      ],
+      "audit_totals": {
+        "input_tokens": 10889,
+        "cached_input_tokens": 0,
+        "output_tokens": 1102,
+        "reasoning_tokens": 461,
+        "response_characters": 3000
+      },
+      "coverage_note": "Current-version saved script-stage receipts only; not lifetime spend or a one-call prediction."
+    },
+    {
+      "project_id": "ca1d2309560c",
+      "version": 1,
+      "created_at": "2026-11-04T09:30:46.378180+00:00",
+      "title": "\"Stages of frostbite - what happens, its symptoms and actions you must take\"",
+      "chapter_count": 3,
+      "script_words": 779,
+      "writing_requests": [
+        {
+          "response_id": "resp_0575837c200aaa76006aeb04e75b8087d29dec774e1be837e8",
+          "model": "gpt-6.1-sol",
+          "chapter_id": "chapter-1",
+          "input_tokens": 4755,
+          "cached_input_tokens": 0,
+          "output_tokens": 824,
+          "reasoning_tokens": 198,
+          "response_characters": 2801,
+          "cache_hit": false,
+          "artifact": "projects\\live\\ca1d2309560c\\artifacts\\v001-longform_scripting-161a2a11\\longform-script-provider-responses.json"
+        },
+        {
+          "response_id": "resp_0fa328c82eeaf01a006aeb050088d887d2bfc0aa79c1508058",
+          "model": "gpt-6.1-sol",
+          "chapter_id": "chapter-2",
+          "input_tokens": 4898,
+          "cached_input_tokens": 0,
+          "output_tokens": 690,
+          "reasoning_tokens": 195,
+          "response_characters": 2286,
+          "cache_hit": false,
+          "artifact": "projects\\live\\ca1d2309560c\\artifacts\\v001-longform_scripting-161a2a11\\longform-script-provider-responses.json"
+        },
+        {
+          "response_id": "resp_09fdf3ad6cbef51f006aeb0516fc1487d2a136a58860e3d917",
+          "model": "gpt-6.1-sol",
+          "chapter_id": "chapter-3",
+          "input_tokens": 5188,
+          "cached_input_tokens": 0,
+          "output_tokens": 943,
+          "reasoning_tokens": 184,
+          "response_characters": 3565,
+          "cache_hit": false,
+          "artifact": "projects\\live\\ca1d2309560c\\artifacts\\v001-longform_scripting-161a2a11\\longform-script-provider-responses.json"
+        }
+      ],
+      "writing_totals": {
+        "input_tokens": 14841,
+        "cached_input_tokens": 0,
+        "output_tokens": 2457,
+        "reasoning_tokens": 577,
+        "response_characters": 8652
+      },
+      "writing_receipts_available": true,
+      "audit_requests": [
+        {
+          "response_id": "resp_07d729b4dbfa677c006aeb052e8ac487d2af5c6c80c465cde0",
+          "model": "gpt-6-luna",
+          "chapter_id": null,
+          "input_tokens": 11424,
+          "cached_input_tokens": 0,
+          "output_tokens": 842,
+          "reasoning_tokens": 270,
+          "response_characters": 2779,
+          "cache_hit": false,
+          "artifact": "projects\\live\\ca1d2309560c\\artifacts\\v001-longform_scripting-161a2a11\\longform-script-provider-responses.json"
+        }
+      ],
+      "audit_totals": {
+        "input_tokens": 11424,
+        "cached_input_tokens": 0,
+        "output_tokens": 842,
+        "reasoning_tokens": 270,
+        "response_characters": 2779
+      },
+      "coverage_note": "Current-version saved script-stage receipts only; not lifetime spend or a one-call prediction."
+    },
+    {
+      "project_id": "3d2237d40117",
+      "version": 2,
+      "created_at": "2026-10-25T03:41:10.259245+00:00",
+      "title": "\"Why Were So Many Prehistoric Animals So Big?\"",
+      "chapter_count": 3,
+      "script_words": 644,
+      "writing_requests": [],
+      "writing_totals": null,
+      "writing_receipts_available": false,
+      "audit_requests": [],
+      "audit_totals": null,
+      "coverage_note": "Current-version saved script-stage receipts only; not lifetime spend or a one-call prediction."
+    },
+    {
+      "project_id": "22555d2d95c6",
+      "version": 2,
+      "created_at": "2026-10-20T10:31:19.744427+00:00",
+      "title": "\"The story of Marie Curie: how her work changed our understanding of radioactivity\"",
+      "chapter_count": 2,
+      "script_words": 536,
+      "writing_requests": [
+        {
+          "response_id": "resp_0b09865f1b82c6d3006ad747ef5e8c87d1b720f2d810f6fdb3",
+          "model": "gpt-6.1-sol",
+          "chapter_id": "chapter-1",
+          "input_tokens": 3485,
+          "cached_input_tokens": 0,
+          "output_tokens": 668,
+          "reasoning_tokens": 144,
+          "response_characters": 2447,
+          "cache_hit": false,
+          "artifact": "projects\\live\\22555d2d95c6\\artifacts\\v002-longform_scripting-34edaa00\\longform-script-provider-responses.json"
+        },
+        {
+          "response_id": "resp_0eb345a1ec07f3e4006ad74800883887d18e710b0d6ab4a3ec",
+          "model": "gpt-6.1-sol",
+          "chapter_id": "chapter-2",
+          "input_tokens": 3990,
+          "cached_input_tokens": 0,
+          "output_tokens": 890,
+          "reasoning_tokens": 167,
+          "response_characters": 3519,
+          "cache_hit": false,
+          "artifact": "projects\\live\\22555d2d95c6\\artifacts\\v002-longform_scripting-34edaa00\\longform-script-provider-responses.json"
+        }
+      ],
+      "writing_totals": {
+        "input_tokens": 7475,
+        "cached_input_tokens": 0,
+        "output_tokens": 1558,
+        "reasoning_tokens": 311,
+        "response_characters": 5966
+      },
+      "writing_receipts_available": true,
+      "audit_requests": [
+        {
+          "response_id": "resp_071e42af61efae04006ad74817ff3087d197809bcb358cca29",
+          "model": "gpt-6-luna",
+          "chapter_id": null,
+          "input_tokens": 8654,
+          "cached_input_tokens": 0,
+          "output_tokens": 845,
+          "reasoning_tokens": 350,
+          "response_characters": 2273,
+          "cache_hit": false,
+          "artifact": "projects\\live\\22555d2d95c6\\artifacts\\v002-longform_scripting-34edaa00\\longform-script-provider-responses.json"
+        }
+      ],
+      "audit_totals": {
+        "input_tokens": 8654,
+        "cached_input_tokens": 0,
+        "output_tokens": 845,
+        "reasoning_tokens": 350,
+        "response_characters": 2273
+      },
+      "coverage_note": "Current-version saved script-stage receipts only; not lifetime spend or a one-call prediction."
+    },
+    {
+      "project_id": "f2230c84373c",
+      "version": 6,
+      "created_at": "2026-10-08T15:02:20.864839+00:00",
+      "title": "\"The story of the Sun from its birth till its eventual death\"",
+      "chapter_count": 3,
+      "script_words": 566,
+      "writing_requests": [],
+      "writing_totals": null,
+      "writing_receipts_available": false,
+      "audit_requests": [],
+      "audit_totals": null,
+      "coverage_note": "Current-version saved script-stage receipts only; not lifetime spend or a one-call prediction."
+    },
+    {
+      "project_id": "c3b7b0a4c7f7",
+      "version": 1,
+      "created_at": "2026-10-06T09:00:34.213602+00:00",
+      "title": "Past and Future of Milky Way",
+      "chapter_count": 5,
+      "script_words": 827,
+      "writing_requests": [],
+      "writing_totals": null,
+      "writing_receipts_available": false,
+      "audit_requests": [],
+      "audit_totals": null,
+      "coverage_note": "Current-version saved script-stage receipts only; not lifetime spend or a one-call prediction."
+    },
+    {
+      "project_id": "154080f0be98",
+      "version": 13,
+      "created_at": "2026-09-22T06:20:16.579529+00:00",
+      "title": "\"Amazing work and life of Marie Curie\"",
+      "chapter_count": 5,
+      "script_words": 956,
+      "writing_requests": [],
+      "writing_totals": null,
+      "writing_receipts_available": false,
+      "audit_requests": [],
+      "audit_totals": null,
+      "coverage_note": "Current-version saved script-stage receipts only; not lifetime spend or a one-call prediction."
+    }
+  ]
+}

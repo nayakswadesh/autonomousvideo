@@ -18,7 +18,6 @@ from autonomous_studio.domain.motion import CameraMove, MotionPlan
 from autonomous_studio.rendering.contrast import local_backing
 from autonomous_studio.rendering.ffmpeg import FFmpeg
 from autonomous_studio.rendering.semantic_diagrams import Scene
-from autonomous_studio.rendering.semantic_diagrams import render_frame as render_semantic_frame
 
 NAVY = (19, 29, 39)
 GOLD = (224, 188, 127)
@@ -1056,11 +1055,13 @@ def _captions(path: Path):
 def frame_for_shot(shot: dict, now: float, size, sources):
     kind = shot["kind"]
     if kind == "semantic_diagram":
-        frame = render_semantic_frame(
+        from autonomous_studio.rendering.presentation import render_presentation
+
+        frame = render_presentation(
             shot["_semantic_scene"],
             now - shot["start"],
+            shot.get("presentation_variant", "original"),
             size=size,
-            presentation="production",
         )
     elif kind == "camera":
         frame = _photo(sources[shot["asset_ref"]], shot, now, size)
@@ -1111,6 +1112,13 @@ def render_motion_silent(
     for shot in shots:
         if shot["kind"] == "semantic_diagram":
             shot["_semantic_scene"] = TypeAdapter(Scene).validate_python(shot["scene"])
+            if shot.get("presentation_variant", "original") != "original":
+                from autonomous_studio.rendering.presentation import validate_presentation
+
+                validate_presentation(
+                    shot["_semantic_scene"], shot["presentation_variant"],
+                    size=size, captions=captions_path is not None,
+                )
     sources = {}
     for shot in shots:
         asset_ref = shot.get("asset_ref")

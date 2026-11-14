@@ -3,13 +3,19 @@
 import json
 import re
 import textwrap
+from collections import OrderedDict
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from autonomous_studio.rendering.contrast import BACKING_COLORS, local_backing
+from autonomous_studio.rendering.contrast import (
+    BACKING_COLORS,
+    HeadingContrastPolicy,
+    local_backing,
+)
 from autonomous_studio.rendering.map_motion import camera as map_camera
 from autonomous_studio.rendering.map_motion import geography_for
 from autonomous_studio.rendering.map_motion import project as geo_project
@@ -31,7 +37,7 @@ def face(size, display=False):
 
 
 def text_box(draw, text, rect, size, color, *, display=False, minimum=None, records=None,
-             center_single_line=False):
+             center_single_line=False, center_block=False):
     if not text:
         return
     x, y, right, bottom = rect
@@ -55,7 +61,13 @@ def text_box(draw, text, rect, size, color, *, display=False, minimum=None, reco
         if any(draw.textlength(line, font=font) > right - x for line in lines):
             continue
         text_y = y
-        if center_single_line and len(lines) == 1:
+        if center_block:
+            bounds = [draw.textbbox((0, i * step), line, font=font, anchor="lt")
+                      for i, line in enumerate(lines)]
+            ink_top = min(box[1] for box in bounds)
+            ink_bottom = max(box[3] for box in bounds)
+            text_y = y + (bottom - y - (ink_bottom - ink_top)) / 2 - ink_top
+        elif center_single_line and len(lines) == 1:
             bounds = draw.textbbox((0, 0), lines[0], font=font, anchor="lt")
             text_y = y + (bottom - y - (bounds[3] - bounds[1])) / 2
         if any(
@@ -313,15 +325,46 @@ def _text_line_bounds(glyphs, size):
     return bounds
 
 
-def scene(project, shot, progress=0.65, image_path=None, *, records=None):
+_HEADING_POLICIES = OrderedDict()
+
+
+def _shot_heading_policy(project, shot, image_path):
+    """Preflight once per art/layout revision, not once per video frame."""
+    path = Path(image_path).resolve()
+    stat = path.stat()
+    brief = project.spec.brief
+    look = next((item for item in project.spec.presentation.shots if item.shot_id == shot.id), None)
+    key = (str(path), stat.st_mtime_ns, stat.st_size, brief.width, brief.height,
+           shot.model_dump_json(), look.model_dump_json() if look else None,
+           repr(vars(brief.visual_style)), project.spec.presentation.series_label,
+           project.spec.closed_captions,
+           repr(getattr(project, "prepared_voices", [])))
+    if key in _HEADING_POLICIES:
+        _HEADING_POLICIES.move_to_end(key)
+        return _HEADING_POLICIES[key]
+    policy = HeadingContrastPolicy()
+    review = deepcopy(project)
+    review.spec.brief.width, review.spec.brief.height = 540, 960
+    for index in range(9):
+        scene(review, shot, index / 8, image_path=path, _heading_policy=policy)
+    policy.choose()
+    _HEADING_POLICIES[key] = policy
+    while len(_HEADING_POLICIES) > 128:
+        _HEADING_POLICIES.popitem(last=False)
+    return policy
+
+
+def scene(project, shot, progress=0.65, image_path=None, *, records=None, _heading_policy=None):
     brief, presentation = project.spec.brief, project.spec.presentation
     look = next((s for s in presentation.shots if s.shot_id == shot.id), None)
     fg, accent = brief.visual_style.foreground, brief.visual_style.accent
     canvas = (brief.width, brief.height)
     background = Image.new("RGB", canvas, brief.visual_style.background)
     if image_path:
+        if _heading_policy is None:
+            _heading_policy = _shot_heading_policy(project, shot, image_path)
         background = _camera_artwork(artwork(str(image_path)), canvas, shot.motion, progress)
-        background = Image.alpha_composite(background.convert("RGBA"), shade(canvas)).convert("RGB")
+        # Preserve artwork exposure; text() applies contrast protection locally when needed.
     # Editorial geometry remains in a stable 540x960 design space. Scaling the transparent
     # information layer preserves layout validation while retaining full source-image detail.
     layer = Image.new("RGBA", (540, 960))
@@ -329,7 +372,7 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None):
     background_small = background.resize((540, 960), Image.Resampling.BILINEAR)
 
     def text(value, rect, size=28, color=fg, display=False, minimum=None, opacity=1.0,
-             center_single_line=False):
+             center_single_line=False, center_block=False):
         if not value:
             return
         glyphs = Image.new("RGBA", (540, 960))
@@ -344,7 +387,13 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None):
             minimum=minimum,
             records=records,
             center_single_line=center_single_line,
+            center_block=center_block,
         )
+        if display and image_path:
+            color = _heading_policy.colour(value, color)
+            coloured = Image.new("RGBA", glyphs.size, color)
+            coloured.putalpha(glyphs.getchannel("A"))
+            glyphs = coloured
         bounds_by_line = _text_line_bounds(glyphs, size)
         if not bounds_by_line:
             return
@@ -355,17 +404,24 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None):
             ).convert("RGB")
             alpha, ratio, backing = local_backing(under, (0, 0, under.width, under.height), color)
             treatments.append((bounds, alpha, ratio, backing))
+        if display and image_path:
+            treatments = _heading_policy.treatments(
+                value, bounds_by_line, background_small, layer, color
+            )
         if records is not None and len(records) > before:
             records[-1].update(
                 {
                     "contrast_estimate": round(min(item[2] for item in treatments), 2),
-                    "backing_alpha": 0 if display else max(item[1] for item in treatments),
-                    "outline_alpha": max(item[1] for item in treatments) if display else 0,
+                    "backing_alpha": (0 if display and not image_path
+                                      else max(item[1] for item in treatments)),
+                    "outline_alpha": (max(item[1] for item in treatments)
+                                      if display and not image_path else 0),
+                    "text_color": color,
                 }
             )
         if opacity <= 0:
             return
-        if display and any(alpha for _, alpha, _, _ in treatments):
+        if display and not image_path and any(alpha for _, alpha, _, _ in treatments):
             # A narrow glyph halo preserves a bright picture far better than a
             # full-width display-title card. It is only used where contrast fails.
             alpha = min(255, max(item[1] for item in treatments) + 80)
@@ -452,7 +508,7 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None):
         text(title.upper(), (42, 205, 498, 326), 58, display=True, minimum=42)
         visible = object_fraction(0, 1)
         text(
-            shot.metric.upper(),
+            shot.metric,
             entered_rect((42, 348, 498, 575), visible),
             104,
             display=True,
@@ -722,7 +778,7 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None):
                 31,
                 minimum=20,
                 opacity=visible,
-                center_single_line=True,
+                center_block=True,
             )
         text(shot.takeaway or subtitle, (42, 700, 498, 775), 25)
     elif shot.kind == "study_design":

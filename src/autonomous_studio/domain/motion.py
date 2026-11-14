@@ -266,6 +266,7 @@ class SemanticDiagram(ShotBase):
     kind: Literal["semantic_diagram"]
     intent: Intent
     scene: dict
+    presentation_variant: str = "original"
     asset_status: Literal["ready"] = "ready"
 
 
@@ -364,6 +365,27 @@ def _contains_spoken_phrase(narration: str, excerpt: str) -> bool:
     )
 
 
+def _approved_uncited_community_close(shot, chapter: dict) -> bool:
+    """A close's temporary render primitive does not turn audience actions into facts."""
+    if shot.kind not in {"fact_reveal", "semantic_diagram"}:
+        return False
+    beat = next((b for b in chapter.get("visual_beats", []) if b["id"] == shot.id), None)
+    if not beat or (
+        beat.get("visual_type"), beat.get("design_family"), beat.get("design_treatment")
+    ) != ("outro", "editorial_close", "community_close"):
+        return False
+    if beat.get("claim_ids") or beat.get("narration_block_ids") != shot.narration_block_ids:
+        return False
+    if any(block.get("claim_ids") for block in chapter["narration_blocks"]
+           if block["id"] in shot.narration_block_ids):
+        return False
+    if shot.kind == "semantic_diagram":
+        return (shot.scene.get("family"), shot.scene.get("treatment")) == (
+            "editorial_close", "community_close"
+        )
+    return True
+
+
 def validate_motion_plan(plan: MotionPlan, project: dict, speech_windows: list[dict]):
     """Reject unsupported or ungrounded actions before any image or video render."""
     if not speech_windows:
@@ -411,7 +433,7 @@ def validate_motion_plan(plan: MotionPlan, project: dict, speech_windows: list[d
             "fact_reveal",
             "narration_sequence",
             "semantic_diagram",
-        } and not shot.claim_ids:
+        } and not shot.claim_ids and not _approved_uncited_community_close(shot, chapter):
             raise ValueError(f"Evidence-bearing shot {shot.id} needs claim IDs")
         known_assets = set(project["longform_media"]) | set(plan.comparison_assets)
         if hasattr(shot, "asset_ref") and shot.asset_ref not in known_assets:

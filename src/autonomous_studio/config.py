@@ -45,6 +45,7 @@ class Settings(Model):
     longform_tts_model: str = "gemini-3.8-flash-tts"
     longform_tts_voice: str = "Aoede"
     max_output_tokens: int = Field(default=20000, ge=1000, le=20000)
+    longform_script_max_output_tokens: int = Field(default=20000, ge=1000, le=20000)
     auto_assets: bool = True
     image_model: str = "gpt-image-2"
     image_quality: str = "medium"
@@ -80,6 +81,9 @@ class Settings(Model):
             longform_tts_model=os.getenv("STUDIO_LONGFORM_TTS_MODEL", "gemini-3.8-flash-tts"),
             longform_tts_voice=os.getenv("STUDIO_LONGFORM_TTS_VOICE", "Aoede"),
             max_output_tokens=int(os.getenv("STUDIO_MAX_OUTPUT_TOKENS", "20000")),
+            longform_script_max_output_tokens=int(
+                os.getenv("STUDIO_LONGFORM_SCRIPT_MAX_OUTPUT_TOKENS", "20000")
+            ),
             auto_assets=os.getenv("STUDIO_AUTO_ASSETS", "true").lower() == "true",
             image_model=os.getenv("STUDIO_IMAGE_MODEL", "gpt-image-2"),
             image_quality=os.getenv("STUDIO_IMAGE_QUALITY", "medium"),

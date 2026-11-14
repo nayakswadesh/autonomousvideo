@@ -24,6 +24,7 @@ _RENDER_SCALE: ContextVar[float] = ContextVar("semantic_render_scale", default=1
 _PRESENTATION: ContextVar[str] = ContextVar("semantic_presentation", default="study")
 _NOW: ContextVar[float] = ContextVar("semantic_now", default=0.0)
 _STRICT_TEXT_FIT: ContextVar[bool] = ContextVar("semantic_strict_text_fit", default=False)
+_TEXT_BOUNDS: ContextVar[list | None] = ContextVar("semantic_text_bounds", default=None)
 FONT_DIR = Path(__file__).resolve().parents[1] / "assets/fonts"
 CHANNEL_LOGO = Path(__file__).resolve().parents[1] / "assets/branding/channel-logo.png"
 INK, NAVY, PAPER = "#142c38", "#0b1a27", "#f4f0e8"
@@ -224,6 +225,7 @@ class RangeScene(SceneBase):
     anchor: str = Field(min_length=2)
     symbol: str
     asset_concept: str | None = None
+    graphic_visible: bool = True
     reveal_at: float = Field(ge=0, le=40)
 
     @model_validator(mode="after")
@@ -813,6 +815,10 @@ def _font(size: int, bold=False):
 
 
 def _text(draw, xy, value, size=24, fill=INK, bold=False, anchor=None):
+    records = _TEXT_BOUNDS.get()
+    if records is not None and value:
+        bounds = draw.raw.textbbox(_point(xy), value, font=_font(size, bold), anchor=anchor)
+        records.append({"text": value, "bounds": [tuple(v / _RENDER_SCALE.get() for v in bounds)]})
     if _STRICT_TEXT_FIT.get() and value:
         validate_display_glyphs(value, size=size, bold=bold)
         font = _font(size, bold)
@@ -990,7 +996,7 @@ def scene_asset_report(scene: Scene) -> list[dict]:
         if scene.treatment != "focal_inset":
             requests.extend(visible(scene.parts))
     elif scene.family == "range":
-        requests = [(scene.asset_concept, scene.symbol)]
+        requests = visible([scene])
     elif scene.family == "causal":
         requests = visible(scene.stages)
     elif scene.family == "before_after":
@@ -1380,6 +1386,9 @@ def _evidence(scene: EvidenceScene, now: float):
 
 
 def _cutaway(scene: CutawayScene, now: float):
+    if scene.treatment == "guided":
+        from autonomous_studio.rendering.adaptive_semantic_cards import render_cards
+        return render_cards(scene, now)
     if scene.treatment == "focal_inset":
         im, d, fg, sub = _base(scene, True)
         _box(d, (66, 145, 480, 455), "#15364b", "#527586")
@@ -1407,62 +1416,24 @@ def _cutaway(scene: CutawayScene, now: float):
         return im
     dark = scene.treatment == "exploded" or scene.base_asset_concept is not None
     im, d, fg, sub = _base(scene, dark)
-    if scene.treatment == "guided":
-        _box(d, (80, 140, 880, 455), "#15364b" if dark else "#e0e9e7")
-        if scene.base_asset_concept:
-            subject_box = _paint_asset(
-                im, scene.base_asset_concept, scene.symbol, 315, 295, 310, BLUE
+    n = len(scene.parts)
+    xs = [210 + i * 540 / max(1, n - 1) for i in range(n)]
+    for i, (x, part) in enumerate(zip(xs, scene.parts)):
+        _box(d, (x - 94, 199, x + 94, 351), "#1d3c50", "#5c8a99")
+        if part.graphic_visible:
+            _paint_asset(
+                im, part.asset_concept, part.symbol, x, 263, 78,
+                GOLD if now >= part.at else "#6b8492",
             )
-            positions = [(610, 160), (610, 259), (610, 358)]
-        else:
-            subject_box = _paint_asset(im, None, scene.symbol, 480, 290, 235, BLUE)
-            positions = [(100, 186), (670, 186), (350, 350)]
-        for i, part in enumerate(scene.parts):
-            if now < part.at:
-                continue
-            px, py = positions[i]
-            ax = (
-                subject_box[0] + part.x * subject_box[2]
-                if scene.base_asset_concept
-                else 170 + part.x * 620
-            )
-            ay = (
-                subject_box[1] + part.y * subject_box[3]
-                if scene.base_asset_concept
-                else 203 + part.y * 175
-            )
+        if now >= part.at:
+            _text(d, (x, 377), part.label, 23, fg, True, "ma")
+            _text(d, (x, 405), part.detail, 18, sub, anchor="ma")
+        if i < n - 1:
             d.line(
-                [(ax, ay), (px if scene.base_asset_concept else px + 90, py + 30)],
-                fill=ORANGE if i % 2 else CYAN,
-                width=3,
+                [(x + 98, 277), (xs[i + 1] - 98, 277)],
+                fill=CYAN if now >= scene.parts[i + 1].at else "#3b596b",
+                width=4,
             )
-            d.ellipse((ax - 6, ay - 6, ax + 6, ay + 6), fill=ORANGE if i % 2 else CYAN)
-            _box(d, (px, py, px + 220, py + 66), PAPER)
-            label_x = px + 12
-            if part.graphic_visible and part.asset_concept:
-                _paint_asset(im, part.asset_concept, part.symbol, px + 30, py + 33, 34, BLUE)
-                label_x = px + 53
-            _text(d, (label_x, py + 8), part.label, 23, INK, True)
-            _text(d, (label_x, py + 37), part.detail, 16, "#47636c")
-    else:
-        n = len(scene.parts)
-        xs = [210 + i * 540 / max(1, n - 1) for i in range(n)]
-        for i, (x, part) in enumerate(zip(xs, scene.parts)):
-            _box(d, (x - 94, 199, x + 94, 351), "#1d3c50", "#5c8a99")
-            if part.graphic_visible:
-                _paint_asset(
-                    im, part.asset_concept, part.symbol, x, 263, 78,
-                    GOLD if now >= part.at else "#6b8492",
-                )
-            if now >= part.at:
-                _text(d, (x, 377), part.label, 23, fg, True, "ma")
-                _text(d, (x, 405), part.detail, 18, sub, anchor="ma")
-            if i < n - 1:
-                d.line(
-                    [(x + 98, 277), (xs[i + 1] - 98, 277)],
-                    fill=CYAN if now >= scene.parts[i + 1].at else "#3b596b",
-                    width=4,
-                )
     return im
 
 
@@ -1494,11 +1465,11 @@ def _range(scene: RangeScene, now: float):
         if p:
             _text(d, (480, 226), f"{lo:g}–{hi:g} {scene.unit}", 32, ORANGE, True, "ma")
             _text(d, (480, 445), scene.qualifier, 21, sub, anchor="ma")
-        if scene.asset_concept:
+        if scene.graphic_visible and scene.asset_concept:
             _paint_asset(im, scene.asset_concept, scene.symbol, 190, 221, 78, BLUE)
     else:
         _box(d, (95, 155, 865, 425), "#15364b")
-        if scene.asset_concept or scene.symbol != "box":
+        if scene.graphic_visible and (scene.asset_concept or scene.symbol != "box"):
             _paint_asset(im, scene.asset_concept, scene.symbol, 340, 282, 186, "#7cabb6")
         _text(d, (625, 235), scene.qualifier, 23, GOLD, True, "ma")
         if p:
@@ -1508,6 +1479,9 @@ def _range(scene: RangeScene, now: float):
 
 
 def _causal(scene: CausalScene, now: float):
+    if scene.treatment == "mechanism":
+        from autonomous_studio.rendering.adaptive_semantic_cards import render_cards
+        return render_cards(scene, now)
     dark = scene.treatment == "mechanism"
     im, d, fg, sub = _base(scene, dark)
     if scene.treatment == "chain":
@@ -1523,28 +1497,6 @@ def _causal(scene: CausalScene, now: float):
                 color = ORANGE if active else "#bcc9c8"
                 d.line([(xs[i - 1] + 90, 276), (x - 93, 276)], fill=color, width=5)
                 d.polygon([(x - 96, 267), (x - 82, 276), (x - 96, 285)], fill=color)
-    else:
-        xs = (174, 480, 786)
-        for i, (x, stage) in enumerate(zip(xs, scene.stages)):
-            active = now >= stage.at
-            if i:
-                color = CYAN if active else "#365266"
-                d.line([(xs[i - 1] + 94, 283), (x - 95, 283)], fill=color, width=5)
-                if active:
-                    pulse = _progress(now, stage.at, 0.8)
-                    px = xs[i - 1] + 94 + pulse * (x - xs[i - 1] - 189)
-                    d.ellipse((px - 7, 276, px + 7, 290), fill=GOLD)
-            _box(
-                d,
-                (x - 91, 186, x + 91, 364),
-                "#24465a" if active else "#1b3343",
-                CYAN if active else "#4a6879",
-            )
-            _paint_step_asset(im, stage, x, 253, 78, GOLD if active else "#6f8995")
-            if active:
-                _text(d, (x, 325), stage.label, 24, fg, True, "ma")
-                _text(d, (x, 400), stage.detail, 18, sub, anchor="ma")
-        _text(d, (480, 448), "CAUSE  →  MEDIATOR  →  EFFECT", 18, sub, True, "ma")
     return im
 
 
@@ -1552,6 +1504,28 @@ def _before_after(scene: BeforeAfterScene, now: float):
     dark = scene.treatment == "wipe"
     im, d, fg, sub = _base(scene, dark)
     if scene.treatment == "split":
+        text_only = not any(item.graphic_visible for item in (scene.before, scene.after))
+        if text_only:
+            height, copies = _compact_text_cards(
+                d, [scene.before, scene.after], 331, label_size=27,
+                detail_size=18, heading_height=28,
+            )
+            top, bottom = 285 - height / 2, 285 + height / 2
+            for index, (x, item, color) in enumerate(
+                ((75, scene.before, BLUE), (510, scene.after, GREEN))
+            ):
+                active = now >= item.at
+                _box(d, (x, top, x + 375, bottom),
+                     "#e2e9e7" if active else "#e8e9e6", color)
+                _text(d, (x + 22, top + 18), "BEFORE" if index == 0 else "AFTER",
+                      18, color, True, "lt")
+                if active:
+                    _compact_card_copy(d, copies[index], x + 187.5,
+                                       (top + 46 + bottom - 18) / 2, fg, sub)
+            d.line([(460, 285), (498, 285)], fill=ORANGE, width=5)
+            d.polygon([(494, 276), (508, 285), (494, 294)], fill=ORANGE)
+            _text(d, (480, bottom + 35), scene.change, 21, sub, True, "ma")
+            return im
         for x, item, color in ((75, scene.before, BLUE), (510, scene.after, GREEN)):
             active = now >= item.at
             _box(d, (x, 165, x + 375, 405), "#e2e9e7" if active else "#e8e9e6", color)
@@ -1629,6 +1603,38 @@ def _wrapped_card_lines(draw, value: str, width: float, *, size: int,
             if len(lines) <= max_lines:
                 return font_size, lines
     raise ValueError(f"parallel card copy cannot fit without clipping: {value[:80]}")
+
+
+def _compact_text_cards(draw, items, width, *, label_size=23, detail_size=18,
+                        heading_height=0):
+    """Measure the whole row before reveals so matching cards never resize in motion."""
+    copies = []
+    for item in items:
+        size, labels = _wrapped_card_lines(
+            draw, item.label, width, size=label_size, minimum=20, max_lines=3,
+        )
+        detail_font, details = _wrapped_card_lines(
+            draw, item.detail, width, size=detail_size, minimum=16,
+            max_lines=2, bold=False,
+        )
+        content_height = len(labels) * (size + 4)
+        content_height += (8 + len(details) * (detail_font + 4)) if details else 0
+        copies.append((size, labels, detail_font, details, content_height))
+    height = max(96, heading_height + 40 + max(copy[-1] for copy in copies))
+    return height, copies
+
+
+def _compact_card_copy(draw, copy, center_x, center_y, fg, sub):
+    size, labels, detail_size, details, height = copy
+    y = center_y - height / 2
+    for line in labels:
+        _text(draw, (center_x, y), line, size, fg, True, "mt")
+        y += size + 4
+    if details:
+        y += 8
+    for line in details:
+        _text(draw, (center_x, y), line, detail_size, sub, False, "mt")
+        y += detail_size + 4
 
 
 def _parallel_card_copy(draw, track: Step, *, y: float, fg: str, sub: str):
@@ -1812,19 +1818,28 @@ def _synthesis(scene: SynthesisScene, now: float):
     n = len(scene.inputs)
     if scene.treatment == "mosaic":
         width = 755 / n
+        text_only = not any(item.graphic_visible for item in scene.inputs)
+        if text_only:
+            height, copies = _compact_text_cards(d, scene.inputs, width - 62)
+            top, bottom = 288 - height / 2, 288 + height / 2
         for i, item in enumerate(scene.inputs):
             x = 85 + i * width
             active = now >= item.at
-            _box(d, (x, 194, x + width - 18, 382), "#e0e9e7" if active else "#e9e9e5")
+            _box(d, (x, top if text_only else 194,
+                     x + width - 18, bottom if text_only else 382),
+                 "#e0e9e7" if active else "#e9e9e5")
             _paint_step_asset(
                 im, item, x + (width - 18) / 2, 259, 80,
                 (BLUE, CYAN, ORANGE, GREEN)[i],
             )
             if active:
-                _fit_text(
-                    d, (x + (width - 18) / 2, 341 if item.graphic_visible else 290),
-                    item.label, width - 42, 23, fg, True, "ma",
-                )
+                if text_only:
+                    _compact_card_copy(d, copies[i], x + (width - 18) / 2, 288, fg, sub)
+                else:
+                    _fit_text(
+                        d, (x + (width - 18) / 2, 341 if item.graphic_visible else 290),
+                        item.label, width - 42, 23, fg, True, "ma",
+                    )
         if now >= scene.takeaway_at:
             _box(d, (205, 412, 755, 474), "#dcebdc")
             _text(d, (480, 441), scene.takeaway, 23, INK, True, "ma")

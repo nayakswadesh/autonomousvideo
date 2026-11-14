@@ -16,7 +16,7 @@ from autonomous_studio.rendering.semantic_assets import default_catalog
 from autonomous_studio.storage.repository import digest, write_json
 
 UNSUITABLE = re.compile(
-    r"\b(portrait|person|people|photograph|photo|archiv(?:e|al)|manuscript|"
+    r"\b(portrait|photograph|photo|archiv(?:e|al)|manuscript|"
     r"document|handwriting|map|logo|brand|signature)\b",
     re.IGNORECASE,
 )
@@ -64,8 +64,9 @@ class SemanticIllustrations:
             "Create ONE isolated, transparent-background editorial diagram cutout of: "
             + concept
             + ". Use a crisp, restrained cyan-and-amber duotone vector-like style, "
-            "frontal view, recognizable silhouette, no scene background. No text, labels, "
-            "numbers, logos, watermarks, photographs, recognizable people, historical "
+            "frontal view, recognizable silhouette, no scene background. Anonymous, "
+            "non-identifiable people performing the requested action are allowed. No text, labels, "
+            "numbers, logos, watermarks, photographs, recognizable real individuals, historical "
             "facsimiles, unsupported mechanisms, or fabricated evidence. This is an "
             "illustrative symbol, not an archival source or an exact scientific diagram."
         )

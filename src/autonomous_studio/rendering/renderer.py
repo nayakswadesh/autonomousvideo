@@ -196,7 +196,11 @@ class LocalRenderer:
                 path = output / f"frame-{shot.id}.png"
                 render_scene(project, shot, 0.85, image_paths.get(shot.id)).save(path)
                 stills.append(path)
-            from autonomous_studio.rendering.contrast import TEXT_CONTRAST_TARGET
+            from autonomous_studio.rendering.contrast import (
+                TEXT_CONTRAST_TARGET,
+                TEXT_CONTRAST_COMPARISON_DECIMALS,
+                text_contrast_passes,
+            )
 
             estimates = [
                 box["contrast_estimate"]
@@ -204,7 +208,7 @@ class LocalRenderer:
                 for box in sample["text_boxes"]
                 if "contrast_estimate" in box
             ]
-            if estimates and min(estimates) < TEXT_CONTRAST_TARGET:
+            if estimates and not text_contrast_passes(min(estimates)):
                 raise ValueError("editorial text contrast is below the minimum target")
         gallery_artifacts = _thumbnail_gallery(self.repo, project, stills) if stills else []
         paths, qa = Mixer(self.repo, self.ffmpeg).mix(project, output)
@@ -241,6 +245,7 @@ class LocalRenderer:
         if project.spec.presentation:
             qa["presentation"] = {"theme": "editorial", "layout_passed": True, "samples": layout}
             qa["presentation"]["text_contrast_target"] = TEXT_CONTRAST_TARGET
+            qa["presentation"]["text_contrast_comparison_decimals"] = TEXT_CONTRAST_COMPARISON_DECIMALS
             qa["presentation"]["text_contrast_estimate_min"] = min(estimates) if estimates else None
             qa["presentation"]["contrast_sampling"] = (
                 "5th/95th-percentile grayscale estimate under each text group at sampled "

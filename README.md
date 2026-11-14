@@ -1,12 +1,12 @@
 # Autonomous Studio
 
 A local-first, human-reviewed video-production agent for documentary Shorts and
-chapter-based long-form videos. Supply a topic through Telegram or the CLI; the
+horizontal long-form videos. Supply a topic through Telegram or the CLI; the
 studio develops the story, plans visuals, prepares narration and media, renders
 a review video, and assembles a publication package. A new topic is project data,
 not a new renderer or a new agent implementation.
 
-Outputs are uploaded here regularly - https://www.youtube.com/@CryoKnowledge
+Published examples are available on [CryoKnowledge](https://www.youtube.com/@CryoKnowledge).
 
 This is an actively developed production tool, not an unattended publishing
 service. Human approval gates, technical checks, rights records and durable
@@ -23,7 +23,7 @@ Comedy production is not implemented here yet.
 | Format | Current behavior |
 | --- | --- |
 | Full Shorts | 1080×1920 vertical video, narration-led imagery and designed shots, music and optional burned-in captions. A 60-second editorial target can expand to 90 seconds automatically; longer results require runtime review, within the configured format limit. |
-| Long-form | 1920×1080 horizontal video, question-first treatment, chapter script, speech-first visual beats, mixed imagery and semantic designed scenes. New projects start with a soft 210-second target and a 600-second expansion ceiling in their project policy. |
+| Long-form | 1920×1080 horizontal video, approved story direction, whole-story script, speech-first visual beats, mixed imagery and semantic designed scenes. New projects start with a soft 210-second target and a 600-second expansion ceiling in their project policy. |
 | Local prototypes | Deterministic mock providers and YAML-driven examples for offline development. Mock narration is timing tones, not intelligible speech. |
 
 These are application policies, not recommendations about YouTube video length.
@@ -45,16 +45,40 @@ locks narration and prepared recordings. Visual assets are acquired after
 approval; audio mixing and rendering lead to prototype approval, followed by a
 separate publication review.
 
+The Shorts asset planner prefers relevant image backgrounds behind supported
+code overlays, including for subject context and visual continuity. Standalone
+graphics remain available when imagery would distract, mislead or crowd the
+explanation, with the reason recorded in the visual rationale. Related shots can
+reuse an image within the existing budget; readability uses the existing contrast
+checks.
+
 `/topic <topic>` is the faster prototype path, without the same full-production
 script gate. Local YAML workflows retain their staged story/hero approvals;
 those are not the default Telegram workflow.
 
 ### Long-form
 
-`/longform <topic>` proposes story questions, gathers evidence and presents a
-treatment and chapter outline. Structure approval leads to chapter writing,
-continuity/editorial checks and script approval. Chapter and beat counts follow
-the story: there is no universal five-chapter or 35-beat quota.
+`/longform <topic>` proposes research questions, gathers evidence and presents a
+story direction: viewing approach, audience promise, opening, progression and
+resolution. Structure approval leads to one request writing the complete story,
+followed by continuity/editorial checks and script approval. Research provides
+supported material rather than a checklist of claims to narrate. Sections and
+speech blocks remain for production; TTS is still block-based. Chapter and beat
+counts follow the story: there is no universal five-chapter or 35-beat quota.
+The direction writer receives concise guidance on transformation, investigation,
+person/pursuit, consequence and explanation approaches. It can combine them or
+choose another suitable approach; these are editorial possibilities, not fixed
+templates. Research supports the assertions the writer chooses to make rather
+than prescribing essential claims for every chapter. The complete-script audit
+checks factual meaning and the approved progression; editorial concerns are
+surfaced for human review. Explicitly locked opening wording is preserved.
+
+The whole-story writer has a separate `STUDIO_LONGFORM_SCRIPT_MAX_OUTPUT_TOKENS`
+allowance (default 20,000, including reasoning tokens). Chapter timings are
+allocated in whole video frames, with deterministic remainder distribution, so
+their visual beats fit the same timeline. Saved approved projects retain their writing contract;
+new topics and fresh treatment/research replans use the new default. See the
+[whole-story writing plan](docs/long-form-whole-story-writing-plan.md).
 
 The visual planner first partitions approved speech, then chooses image-led or
 designed scenes. For designed scenes it selects a registered family/treatment,
@@ -66,6 +90,13 @@ illustration resolution, scene compilation and chapter rendering. The semantic
 stage fills asset/composition details within approved visual contracts; it is not
 a second scriptwriter. Chapters are assembled into one review MP4. Approval of
 that video starts a separate publication review.
+
+New long-form projects stop on the first invalid creative draft by default;
+repair allowances are stored per project and stage. A retry resumes eligible
+provider work or cached checkpoints; it does not make an invalid draft valid.
+Spoken audience invitations such as comments, like, share and subscribe do not
+need scientific claim IDs. Their motion validation is distinguished from factual
+scenes using the approved closing treatment.
 
 ## Main capabilities
 
@@ -82,8 +113,13 @@ that video starts a separate publication review.
 - Music selection by mood first, trim/gain/fades/delays, narration ducking,
   normalization and clipping checks through a dedicated FFmpeg service.
 - Typography safe areas, wrapping, conditional contrast treatment and render QA.
-  Single-line `qualitative_comparison` and `metric_pair` card values are vertically
-  centered; wrapped copy remains top-aligned.
+  `qualitative_comparison` card labels are vertically centered as complete text
+  blocks, including wrapped lines. `metric_pair` values retain single-line
+  centering and top alignment for wrapped copy.
+- New live long-form projects use deterministic visual variety within four
+  existing treatments. Layouts are checked for fit and subtitle clearance, rotated
+  across chapters and saved for repeatable rendering. See
+  [presentation variants](docs/longform-presentation-variants.md).
 - Separate title, description, thumbnail, source/rights manifests, release status
   and usage/cost records.
 
@@ -160,7 +196,7 @@ changes, without interrupting active production.
 | --- | --- |
 | `/full [rank-count] <topic>` | Full Short; explicit count only for an intended countdown. |
 | `/topic <topic>` | Short prototype. |
-| `/longform <topic>` | Chapter-based horizontal video. |
+| `/longform <topic>` | Story direction, whole-story writing and horizontal video production. |
 | `/settings` | Show future-project preferences. |
 | `/ttsprovider [gemini\|openai\|reset]` | Shared future-project TTS provider; `/longformtts` remains an alias. |
 | `/imagebudget [1–18\|reset]` | Shorts generation budget. |
@@ -172,6 +208,8 @@ changes, without interrupting active production.
 | `/repair <project-id> <version>` | Existing bounded narration-timing repair path. |
 | `/uploadyoutubeshorts <project-id>` | Explicit private upload of a completed, cleared package. |
 | `/refreshyoutubeauth` | Refresh saved access token and verify channel; revoked grants need local consent. |
+| `/analytics <project-id>` | Collect and summarize read-only YouTube performance data. |
+| `/analyticsstatus` | Show the latest analytics collection attempt. |
 
 Approvals use review buttons or CLI commands and bind to a project, gate, version
 and artifact set. Old buttons cannot approve newly revised material.
@@ -204,12 +242,25 @@ Authorize desktop OAuth for the intended channel before uploading:
 .\.venv\Scripts\studio.exe --root projects/live upload-youtube-short <project-id>
 ```
 
+## YouTube analytics feedback loop
+
+The studio can collect owner analytics without changing any approved project or uploaded video.
+It stores time-series data in `projects/live/youtube-analytics.sqlite3` and writes the latest
+human-readable report into each measured project root. Collection works from Telegram, the CLI,
+or Windows Task Scheduler; the Telegram worker does not need to remain running. Setup, commands,
+metric boundaries, and the scheduler entry point are documented in
+[docs/youtube-analytics-feedback-loop.md](docs/youtube-analytics-feedback-loop.md).
+
 The uploader checks channel identity and package hashes, sends the finalized
 publication-selected thumbnail and writes a receipt. It requests private
 visibility, not-made-for-kids, the saved narration language (English by default),
 no paid promotion and synthetic-media disclosure. It never makes a video public.
 Thumbnail failures can retry only the thumbnail; uncertain video uploads are not
 automatically replayed. See [upload details](docs/youtube-upload-defaults.md).
+The actual appearance of a thumbnail in YouTube Studio still needs verification:
+API success does not prove visual agreement or processing completion. Root-level
+`youtube-upload-diagnostics.jsonl` records the selected file/hash, request results
+and processing/thumbnail readbacks. See [thumbnail diagnostics](docs/youtube-thumbnail-upload-diagnostics.md).
 The historical command name is not a promise of a separate long-form upload UI;
 use the completed-package operations exposed by the current build.
 
@@ -244,6 +295,8 @@ policy win when they disagree. The previous README is preserved under `docs/hist
 ```powershell
 New-Item -ItemType Directory -Force out/test-runs | Out-Null
 .\.venv\Scripts\python.exe -m pytest tests/test_shorts_card_cues.py tests/test_gemini_tts.py tests/test_youtube.py -q --basetemp out/test-runs/readme-smoke
+# Whole-story writing, frame timing and non-factual closing-scene contracts.
+.\.venv\Scripts\python.exe -m pytest tests/test_whole_story_writing.py tests/test_whole_story_frame_timing.py tests/test_community_close_provenance.py -q --basetemp out/test-runs/whole-story
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -251,6 +304,11 @@ The full suite includes actual FFmpeg rendering and takes time. Provider tests
 use mocked HTTP, not live paid APIs. If Windows temp permissions interfere, use
 a fresh dedicated `--basetemp`; pytest can delete its contents, so never select
 a project/data directory as the test temp root.
+
+Two historical visual-planner tests currently expose an unsupported
+`propertyNames` schema in the legacy planner route; the full suite is not claimed
+to be entirely green. Their names and the verified scope of the whole-story
+changes are recorded in the [whole-story implementation notes](docs/long-form-whole-story-writing-plan.md).
 
 On live failure, inspect the saved request/output and identify the upstream cause.
 Fix topic-independent studio defects with regression tests before resuming;

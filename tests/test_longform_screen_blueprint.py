@@ -765,9 +765,9 @@ def test_semantic_illustration_directions_cannot_embed_screen_copy(direction):
         asyncio.run(resolver.resolve(direction))
 
 
-def test_visual_planner_rejects_unrenderable_blueprint_before_approval():
+def _working_visual_selection():
     beat = _beat()
-    selection = {
+    return {
         "id": beat["id"], "chapter_id": "chapter-1",
         "narration_block_ids": ["block-1"],
         "spoken_unit_ids": ["unit-1", "unit-2"],
@@ -782,6 +782,37 @@ def test_visual_planner_rejects_unrenderable_blueprint_before_approval():
         ],
         "screen_blueprint": beat["screen_blueprint"],
     }
+
+
+@pytest.mark.parametrize("extra", [[""], ["", ""], [" \t\n"]])
+def test_visual_planner_ignores_only_surplus_trailing_blank_support(extra):
+    raw = _working_visual_selection()
+    raw["screen_blueprint"]["supporting_copy"] = ["Charge begins", ""] + extra
+    selection = VisualBeatSelection.model_validate(raw)
+    assert selection.screen_blueprint.supporting_copy == ["Charge begins", ""]
+    assert selection.to_draft().screen_blueprint.supporting_copy == ["Charge begins", ""]
+    assert raw["screen_blueprint"]["supporting_copy"] == ["Charge begins", ""] + extra
+    assert len(selection.reveal_cues) == len(selection.screen_blueprint.graphic_intents) == 2
+
+
+@pytest.mark.parametrize("extra", [["Meaningful extra"], ["", "Meaningful extra"], ["Extra", ""]])
+def test_visual_planner_still_rejects_surplus_nonblank_support(extra):
+    raw = _working_visual_selection()
+    raw["screen_blueprint"]["supporting_copy"] += extra
+    with pytest.raises(ValueError, match="every approved reveal"):
+        VisualBeatSelection.model_validate(raw)
+
+
+def test_visual_planner_does_not_ignore_extra_graphic_descriptions():
+    raw = _working_visual_selection()
+    raw["screen_blueprint"]["graphic_intents"].append({"mode": "none"})
+    with pytest.raises(ValueError, match="every approved reveal"):
+        VisualBeatSelection.model_validate(raw)
+
+
+def test_visual_planner_rejects_unrenderable_blueprint_before_approval():
+    beat = _beat()
+    selection = _working_visual_selection()
     assert VisualBeatSelection.model_validate(selection).to_draft().overlay_text == (
         beat["overlay_text"]
     )

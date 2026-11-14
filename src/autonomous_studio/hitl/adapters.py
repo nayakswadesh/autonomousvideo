@@ -354,7 +354,10 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
                 )
                 + "\n\nApprove only after checking the title, description, thumbnail, "
                 "facts, pronunciation and rights notes. Approval creates the root upload package."
-                + (" It does not upload the video." if isinstance(project.spec, LongFormSpec) else "")
+                + (
+                    " It does not upload the video."
+                    if isinstance(project.spec, LongFormSpec) else ""
+                )
             ),
             media=[indexed[package.thumbnail_artifact_id]],
         )
@@ -363,6 +366,7 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
     )
     if isinstance(project.spec, LongFormSpec) and approval.gate == "treatment":
         from autonomous_studio.domain.models import LongFormVisualPolicy
+        from autonomous_studio.providers.longform import story_evidence_assignment_warning
 
         ending = project.spec.engagement_ending or project.spec.brief.engagement_ending
         claim_texts = {
@@ -370,10 +374,16 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
         }
         chapters = "\n\n".join(
             (
-                f"{chapter.order}. {chapter.title} ({chapter.target_duration:.0f}s)\n"
+                f"{chapter.order}. {chapter.title}"
+                + (
+                    f" ({chapter.target_duration:.0f}s)"
+                    if project.spec.story_contract_version < 3 else ""
+                )
+                + "\n"
                 f"Purpose: {chapter.purpose}\n"
-                f"Question: {chapter.question}\n"
-                f"Reveal: {chapter.reveal}\n"
+                + (f"Question: {chapter.question}\n" if chapter.question else "")
+                + f"{'Development' if project.spec.story_contract_version == 3 else 'Reveal'}: "
+                f"{chapter.reveal}\n"
                 f"Transition: {chapter.transition or '(conclusion)'}"
                 + (
                     "\nEssential evidence: "
@@ -392,8 +402,20 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
             else ""
         )
         story_choice = project.spec.story_choice
+        if project.spec.story_contract_version == 3 and project.spec.story_design:
+            design = project.spec.story_design
+            story_note = (
+                "\n\nApproach:\n" + design.approach
+                + "\n\nNarrative thread:\n" + design.narrative_thread
+                + "\n\nApproach rationale:\n" + design.approach_rationale
+                + "\n\nPayoff:\n" + design.payoff
+            )
+            if project.spec.story_factual_boundaries:
+                story_note += "\n\nFactual boundaries:\n" + "\n".join(
+                    f"- {item}" for item in project.spec.story_factual_boundaries
+                )
         angle_note = ""
-        if story_choice:
+        if story_choice and project.spec.story_contract_version < 3:
             candidates = (
                 project.longform_research_plan.story_questions
                 if project.longform_research_plan else []
@@ -419,8 +441,13 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
             version=approval.version,
             gate=approval.gate,
             text=(
-                "Long-form treatment and chapter outline\n\nCandidate hooks:\n"
-                + (hooks or "(No alternatives supplied.)")
+                ("Long-form story direction"
+                 if project.spec.story_contract_version == 3
+                 else "Long-form treatment and chapter outline")
+                + (
+                    "\n\nCandidate hooks:\n" + (hooks or "(No alternatives supplied.)")
+                    if project.spec.story_contract_version < 3 or hooks else ""
+                )
                 + "\n\nGenerated-image allowance: up to "
                 + str(
                     (
@@ -428,12 +455,16 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
                     ).maximum_generated_requests
                 )
                 + "; use only where helpful."
-                + "\n\nChosen hook:\n"
+                + ("\n\nOpening proposal:\n" if project.spec.story_contract_version == 3
+                   else "\n\nChosen hook:\n")
                 + project.spec.narrative.hook
                 + "\n\nViewer promise:\n"
                 + project.spec.narrative.viewer_promise
                 + angle_note
                 + story_note
+                + ("\n\n" + story_evidence_assignment_warning(project.spec)
+                   if project.spec.story_contract_version < 3
+                   and story_evidence_assignment_warning(project.spec) else "")
                 + "\n\nTreatment:\n"
                 + project.spec.treatment_summary
                 + "\n\nChapters:\n"
@@ -573,7 +604,7 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
                 for chapter in project.spec.chapters
             )
             editorial_note = ""
-            if project.spec.story_contract_version == 2 and report.editorial_review:
+            if project.spec.story_contract_version >= 2 and report.editorial_review:
                 review = report.editorial_review
                 editorial_note = (
                     "\n\nEditorial audit: "

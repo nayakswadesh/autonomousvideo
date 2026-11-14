@@ -217,6 +217,17 @@ def _scene_entry_anchor(beat: dict, block: dict, window: dict) -> tuple[float | 
     )
     if first_reveal is None:
         raise ValueError(f"{beat['id']} has no timed first reveal")
+    if (beat.get("design_family"), beat.get("design_treatment")) == (
+        "editorial_close", "community_close"
+    ):
+        # Response choices are visible reveals stored outside overlay_anchors.
+        # Include them so a question anchor cannot start the close after its choices.
+        for choice in (beat.get("screen_blueprint") or {}).get("community_options", []):
+            choice_at, _ = _semantic_anchor(
+                {**beat, "narration_anchor": choice}, block, window
+            )
+            if choice_at is not None:
+                first_reveal = min(first_reveal, choice_at)
     return (min(anchor, first_reveal) if anchor is not None else first_reveal), score
 
 
@@ -648,7 +659,14 @@ def plan_motion_chapter(
                 "end": round(end, 6),
                 "viewer_takeaway": beat["purpose"],
                 "narration_block_ids": beat["narration_block_ids"],
-                "claim_ids": beat["claim_ids"] or chapter["evidence_claim_ids"],
+                "claim_ids": (
+                    beat["claim_ids"]
+                    or (
+                        chapter["evidence_claim_ids"]
+                        if project["spec"].get("story_contract_version", 1) < 3
+                        else []
+                    )
+                ),
             }
             if family_first and beat["visual_type"] not in {"authentic_image", "generated_image"}:
                 label = next(

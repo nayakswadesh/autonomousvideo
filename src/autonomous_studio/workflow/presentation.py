@@ -38,12 +38,15 @@ def refresh_preview(
     closed_captions=None,
     semantic_visuals=False,
     shot_overrides=None,
+    replan_assets=False,
 ):
     """Create a new render-only version from verified preview inputs."""
     if not reason.strip():
         raise ValueError("preview refresh reason cannot be empty")
     with studio.repo.lock(project_id):
         project = studio.repo.load(project_id)
+        if replan_assets and (not project.auto_assets or semantic_visuals or shot_overrides):
+            raise ValueError("asset-only replan requires automatic assets and unchanged shots")
         if project.version != version:
             raise ValueError("stale preview version; inspect status before refreshing")
         source_state = project.state
@@ -101,7 +104,7 @@ def refresh_preview(
         old_version = project.version
         if pending:
             pending.decision, pending.actor, pending.decided_at = "superseded", actor, now()
-            pending.message = f"Superseded by render-only refresh: {reason}"
+            pending.message = f"Superseded by {'asset replan' if replan_assets else 'render-only refresh'}: {reason}"
         project.version += 1
         output = studio.repo.attempt_dir(project, "preview-refresh")
         excluded = {
@@ -123,6 +126,10 @@ def refresh_preview(
         }
         if replacements:
             excluded.add("story")
+        if replan_assets:
+            excluded.update({"visual_asset", "archival_source", "archival_metadata",
+                             "visual_edit_manifest", "archival_relevance", "image_prompt",
+                             "image_usage", "asset_plan", "asset_validation"})
         mapping = {}
         for artifact in current:
             if artifact.role in excluded or artifact.role.startswith(("stem_", "review_")):
@@ -171,9 +178,9 @@ def refresh_preview(
             )
         for audio in project.spec.audio_assets:
             audio.artifact = mapped(audio.artifact)
-        for visual in project.generated_visuals:
+        for visual in ([] if replan_assets else project.generated_visuals):
             visual.artifact = mapped(visual.artifact)
-        if project.spec.presentation:
+        if project.spec.presentation and not replan_assets:
             for look in project.spec.presentation.shots:
                 if look.image_ref:
                     look.image_ref = mapped(next(a for a in current if a.id == look.image_ref)).id
@@ -214,18 +221,25 @@ def refresh_preview(
                 "story",
             )
         project.publication = None
-        project.state = State.AUDIO_PREPARED
+        project.state = State.ASSETS_PREPARING if replan_assets else State.AUDIO_PREPARED
+        if replan_assets:
+            project.asset_plan = project.spec.presentation = None
+            project.generated_visuals = []
+            project.asset_plan_attempts = project.image_requests = 0
         project.last_error = project.last_error_code = None
         project.production_changes.append(
-            f"Render-only preview refresh from v{old_version}: {reason}. "
-            "Research, narration, music and images reused unchanged."
+            (f"Asset-only replan from v{old_version}: {reason}. "
+             "Research, approved script, measured narration and music retained.")
+            if replan_assets else
+            (f"Render-only preview refresh from v{old_version}: {reason}. "
+             "Research, narration, music and images reused unchanged.")
         )
         studio.repo.save(
             project,
-            "preview_refreshed",
+            "assets_replan_requested" if replan_assets else "preview_refreshed",
             {
                 "from": source_state,
-                "to": State.AUDIO_PREPARED,
+                "to": project.state,
                 "version": project.version,
                 "source_version": old_version,
                 "superseded_approval": pending.id if pending else None,
@@ -235,6 +249,7 @@ def refresh_preview(
                 "provider_calls": 0,
                 "semantic_visuals": semantic_visuals,
                 "shot_overrides": sorted(replacements),
+                "replan_assets": replan_assets,
             },
         )
         return project

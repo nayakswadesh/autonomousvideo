@@ -245,9 +245,11 @@ async def prepare_assets(studio, project, output):
         original_artifact_id = None
         if source_type == "archival":
             from autonomous_studio.providers.http import HTTP
+            from autonomous_studio.providers.archival_relevance import OpenAIArchivalVerifier
 
+            verifier = OpenAIArchivalVerifier(studio.live_client) if studio.live_client else None
             media = studio.media or WikimediaCommonsMedia(
-                studio.live_client.http if studio.live_client else HTTP(), repo
+                studio.live_client.http if studio.live_client else HTTP(), repo, verifier=verifier
             )
             try:
                 acquired = await media.acquire(project, image, output / f"{image.id}.png")
@@ -279,9 +281,21 @@ async def prepare_assets(studio, project, output):
                         else look.visual_strategy.removeprefix("archival_")
                     )
                 project.production_changes.append(
-                    f"No rights-compatible archival result for {image.id}; used a generated "
+                    f"No suitable rights-compatible archival result for {image.id}; used a generated "
                     "editorial illustration instead."
                 )
+            finally:
+                review_path = (output / f"{image.id}.png").with_suffix(".relevance.json")
+                if review_path.exists():
+                    project.artifacts.append(repo.artifact(
+                        project, review_path, "archival_relevance", provider="openai",
+                        model=getattr(verifier, "model", "unspecified"),
+                    ))
+                if verifier and verifier.trace:
+                    studio._json(project, output, f"{image.id}-relevance-provider-responses.json",
+                                 verifier.trace, "provider_usage")
+                    project.artifacts[-1].provider = "openai"
+                    project.artifacts[-1].model = verifier.model
         if source_type == "generated":
             prompt = output / f"{image.id}.prompt.json"
             from autonomous_studio.providers.images import image_payload

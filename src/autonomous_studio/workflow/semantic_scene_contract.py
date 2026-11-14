@@ -446,7 +446,7 @@ def build_scene_contract(beat: dict, family: str, treatment: str) -> SceneContra
         _remove_property(schema, "title")
     if beat.get("screen_blueprint") is not None:
         for name in ("title", "opening_label", "opening_anchor", "change",
-                     "document_label", "chapter_label"):
+                     "document_label", "chapter_label", "graphic_visible"):
             _remove_property(schema, name)
         _strip_nested_detail(schema.get("$defs", {}))
         _strip_nested_detail(schema.get("properties", {}))

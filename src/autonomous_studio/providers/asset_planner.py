@@ -292,15 +292,44 @@ class OpenAIAssetPlanner:
             "declare a visual_strategy. Prefer source_type=archival for a named real person, "
             "place, building, object or documented historical event when a real image improves "
             "recognition or credibility; provide a concrete neutral search_query and use the "
-            "matching archival_image strategy. Use source_type=generated for conceptual or "
+            "matching archival_image strategy. "
+            "Write visual_requirement for each image: what must visibly appear, the required "
+            "image form (for example a photograph or an illustration), and unsuitable content "
+            "to exclude for this scene. This is distinct from search_query: matching search "
+            "words or a compatible licence does not prove visual relevance. Do not request "
+            "a document or printed page as a substitute for the depicted subject unless the "
+            "narration actually calls for that document. For an opening question, prefer an "
+            "immediately recognizable image of its central subject when that communicates the "
+            "hook more clearly than peripheral context. A generated scientific illustration "
+            "should preserve the approved story promise: use the supplied hook, opening text, "
+            "thesis and payoff together to choose the visible subject or mystery. Make an "
+            "unfamiliar name understandable through its concrete subject and setting rather "
+            "than relying on name recognition. Do not introduce a different question, reveal "
+            "the full answer prematurely, or depict a stronger conclusion than the approved "
+            "narration. A generated scientific illustration "
+            "must be conceptual, not invented documentary evidence or an exact micrograph. "
+            "Use source_type=generated for conceptual or "
             "otherwise unsuitable scenes and leave search_query empty. Use generated_image or "
             "archival_image for title/hero/rank/outro scenes, the matching generated or archival "
             "metric/timeline/chart overlay strategy for data scenes. A metric_pair can use "
-            "image_with_metric_overlay or diagram. Use diagram for "
-            "qualitative_comparison, study_design and metric_set scenes, or "
-            "image_with_diagram_overlay "
-            "when an illustration helps; these are explanatory graphics, "
-            "not numerical bar charts or dated timelines. Reserve map for actual geographic "
+            "image_with_metric_overlay, archival_image_with_metric_overlay or diagram. "
+            "For qualitative_comparison, study_design and metric_set scenes, prefer "
+            "image_with_diagram_overlay or archival_image_with_diagram_overlay; diagram "
+            "remains available for a justified standalone scene. These are explanatory "
+            "graphics, not numerical bar charts or dated timelines. Prefer a relevant image "
+            "background for code-rendered overlays when it keeps the subject visible or "
+            "provides useful setting, orientation or visual continuity. An image need not "
+            "independently demonstrate the displayed measurement or prove the conclusion. "
+            "Do not choose a standalone graphic merely because the shot type is a comparison, "
+            "study or metric. Choose standalone graphics when an image would be distracting, "
+            "misleading, irrelevant or crowd the explanation; explain the specific reason "
+            "in visual_rationale. Keep image subjects recognisable behind the overlays and "
+            "leave space for readable copy. Reuse a relevant image across related shots "
+            "within the supplied budget rather than requiring a new image for every shot. "
+            "Backgrounds do not add new renderer capabilities: qualitative comparisons use "
+            "text cards, study designs use staged text entries, and metrics use value slots; "
+            "do not promise custom diagrams or object animation through an image brief. "
+            "Reserve map for actual geographic "
             "map shots and do not assign image briefs to them; the locator is drawn from "
             "coordinates. Reserve chart for comparison/data_chart scenes. A standalone "
             "big_metric or ratio may use text_only_intentional when the number itself is the "
@@ -310,7 +339,12 @@ class OpenAIAssetPlanner:
             "For every asset, write a concrete fallback illustration prompt. Generated images "
             "must be respectful editorial illustrations, never fake archival photos. No text, "
             "numbers, diagrams, recognizable real people or graphic injury in generated images. "
-            "Keep upper third quiet for headings. Style: charcoal/ivory with muted amber accents. "
+            "Keep upper third quiet for headings. Choose a cohesive editorial-illustration "
+            "palette and lighting appropriate to the exact narrated subject, setting and "
+            "emotional tone; describe them in each creative brief. Do not default to dark, "
+            "desaturated or charcoal imagery. Preserve natural colour and well-lit detail "
+            "where appropriate; dark or subdued scenes are valid when the story calls for "
+            "them. Do not force every image to be bright or use colour to exaggerate facts. "
             "Provide display copy for EVERY shot. image_ref must be null. Use the portrait canvas "
             "as a full-bleed story image, not a report page. On-screen copy has one primary "
             "headline plus an optional short annotation only when it contributes new context. "
@@ -335,6 +369,11 @@ class OpenAIAssetPlanner:
                     "story": {
                         "brief": director_context(project.spec.brief),
                         "hook": project.spec.hook,
+                        "opening_text": (
+                            project.spec.shots[0].title if project.spec.shots else project.spec.hook
+                        ),
+                        "thesis": project.spec.thesis or project.spec.brief.thesis,
+                        "payoff": project.spec.payoff or project.spec.brief.payoff,
                         "narration_script": project.spec.narration_script,
                         "shots": [shot.model_dump(mode="json") for shot in project.spec.shots],
                         "loop": project.spec.loop.model_dump(mode="json"),
@@ -342,6 +381,9 @@ class OpenAIAssetPlanner:
                     "human_feedback": [
                         item.message for item in project.feedback if item.decision == "revise"
                     ][-2:],
+                    "asset_revision_direction": next((change for change in reversed(
+                        project.production_changes
+                    ) if change.startswith("Asset-only replan from ")), None),
                     "validation_feedback": feedback,
                 }
             )

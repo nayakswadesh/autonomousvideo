@@ -470,7 +470,20 @@ def validate_decision_inputs(
         creative_policy = project.get("longform_creative_policy") or {}
         if creative_policy.get("schema_version", 0) >= 2:
             try:
-                validate_scene_layout(scene)
+                from autonomous_studio.rendering.presentation import (
+                    REGISTRY,
+                    feasible_presentations,
+                )
+                from autonomous_studio.workflow.presentation_selection import enabled
+
+                if enabled(project) and (scene.family, scene.treatment) in REGISTRY:
+                    brief = project["spec"]["brief"]
+                    feasible_presentations(
+                        scene, size=(brief["width"], brief["height"]),
+                        captions=project["spec"].get("closed_captions", False),
+                    )
+                else:
+                    validate_scene_layout(scene)
             except (OSError, ValueError) as exc:
                 raise ValueError(
                     f"{beat['id']} semantic scene failed executable layout preflight: {exc}"

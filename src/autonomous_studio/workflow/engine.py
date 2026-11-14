@@ -9,6 +9,7 @@ from uuid import uuid4
 import yaml
 from pydantic import TypeAdapter
 
+from autonomous_studio.audio.delivery import new_longform_delivery_profile
 from autonomous_studio.audio.timing import (
     MAX_TIMING_REPAIRS,
     NarrationTimingError,
@@ -141,6 +142,18 @@ class Studio:
         self.authentic_media_discovery = authentic_media_discovery
         self.longform_renderer = longform_renderer or LongFormRenderer(self.repo)
 
+    @staticmethod
+    def _initialize_whole_story_policy(project):
+        """Pin zero repairs for fresh directions; old script-only cuts stay unchanged."""
+        if (
+            isinstance(project.spec, LongFormSpec)
+            and project.spec.story_contract_version == 3
+            and project.longform_creative_policy is None
+        ):
+            project.longform_creative_policy = LongFormCreativePolicy()
+            return True
+        return False
+
     def configure_live(self, project):
         from autonomous_studio.config import Settings
         from autonomous_studio.providers.openai import (
@@ -150,6 +163,11 @@ class Studio:
             OpenAIVoice,
         )
 
+        if self._initialize_whole_story_policy(project):
+            self.repo.save(project, "longform_creative_policy_initialized", {
+                "story_contract_version": project.spec.story_contract_version,
+                "policy": project.longform_creative_policy.model_dump(mode="json"),
+            })
         settings = self.settings or Settings.environment()
         settings = settings.model_copy(update=project.live_models)
         settings.require_key()
@@ -182,7 +200,14 @@ class Studio:
             self.longform_director = OpenAILongFormDirector(self.live_client)
             self.longform_visual_planner = OpenAILongFormVisualPlanner(self.live_client)
             self.longform_semantic_director = OpenAIFamilyDirector(self.live_client)
-            self.authentic_media_discovery = WikimediaCommonsDiscovery(self.live_client.http)
+            from autonomous_studio.providers.archival_relevance import OpenAIArchivalVerifier
+
+            self.authentic_media_discovery = WikimediaCommonsDiscovery(
+                self.live_client.http,
+                verifier=OpenAIArchivalVerifier(self.live_client, landscape=True),
+                review_path=self.repo.project_dir(project.id) / "archival-reviews"
+                / f"v{project.version:03d}.json",
+            )
 
     def create_topic(
         self,
@@ -308,6 +333,7 @@ class Studio:
             "youtube_category_id": settings.youtube_category_id,
             "youtube_category_source": "environment_default",
             "narration_linked_timeline": True,
+            "longform_delivery_profile": new_longform_delivery_profile(),
             **(creation_settings or {}),
         }
         visual_policy = (
@@ -651,9 +677,13 @@ class Studio:
             ),
             **(creation_settings or {}),
         }
+        if isinstance(brief, LongFormBrief) and pipeline == "live":
+            from autonomous_studio.domain.presentation import PRESENTATION_POLICY
+
+            creation_settings.setdefault("longform_presentation_policy", PRESENTATION_POLICY)
         spec = (
             LongFormSpec(
-                story_contract_version=2 if pipeline == "live" else 1,
+                story_contract_version=3 if pipeline == "live" else 1,
                 brief=brief,
                 narrative={
                     "viewer_promise": brief.viewer_promise,
@@ -1233,31 +1263,40 @@ class Studio:
 
     @staticmethod
     def _longform_treatment_text(spec: LongFormSpec, image_budget: int | None = None) -> str:
+        from autonomous_studio.providers.longform import story_evidence_assignment_warning
+
         chapters = "\n\n".join(
             (
-                f"## {chapter.order}. {chapter.title} ({chapter.target_duration:.0f}s)\n"
+                f"## {chapter.order}. {chapter.title}"
+                + (f" ({chapter.target_duration:.0f}s)" if spec.story_contract_version < 3 else "")
+                + "\n"
                 f"Purpose: {chapter.purpose}\n"
-                f"Question: {chapter.question}\n"
-                f"Reveal: {chapter.reveal}\n"
+                + (f"Question: {chapter.question}\n" if chapter.question else "")
+                + f"{'Development' if spec.story_contract_version == 3 else 'Reveal'}: "
+                f"{chapter.reveal}\n"
                 f"Transition: {chapter.transition or '(conclusion)'}\n"
                 + (
                     f"Essential claims: {', '.join(chapter.essential_claim_ids)}"
                     if spec.story_contract_version == 2
                     else f"Claims: {', '.join(chapter.evidence_claim_ids)}"
+                    if spec.story_contract_version < 3 else ""
                 )
             )
             for chapter in spec.chapters
         )
         ending = spec.engagement_ending or spec.brief.engagement_ending
         return (
-            "# Long-form treatment\n\n"
+            ("# Long-form story direction\n\n" if spec.story_contract_version == 3
+             else "# Long-form treatment\n\n")
             + (
                 f"Generated-image allowance: up to {image_budget}; use only where helpful.\n\n"
                 if image_budget is not None
                 else ""
             )
-            + f"Chosen hook: {spec.narrative.hook}\n\n"
-            f"Viewer promise: {spec.narrative.viewer_promise}\n\n"
+            + (f"Opening proposal: {spec.narrative.hook}\n\n"
+               if spec.story_contract_version == 3
+               else f"Chosen hook: {spec.narrative.hook}\n\n")
+            + f"Viewer promise: {spec.narrative.viewer_promise}\n\n"
             + (
                 f"Chosen story question: {spec.narrative.central_question}\n"
                 f"Why this angle: {spec.story_choice.evidence_rationale}\n"
@@ -1267,12 +1306,30 @@ class Studio:
                     if spec.story_choice.limitation else ""
                 )
                 + "\n"
-                if spec.story_choice else ""
+                if spec.story_choice and spec.story_contract_version < 3 else ""
             )
             + (
                 f"Central tension: {spec.story_design.central_tension}\n\n"
                 f"Payoff: {spec.story_design.payoff}\n\n"
                 if spec.story_contract_version == 2 and spec.story_design else ""
+            )
+            + (
+                f"Approach: {spec.story_design.approach}\n\n"
+                f"Narrative thread: {spec.story_design.narrative_thread}\n\n"
+                f"Approach rationale: {spec.story_design.approach_rationale}\n\n"
+                f"Payoff: {spec.story_design.payoff}\n\n"
+                if spec.story_contract_version == 3 and spec.story_design else ""
+            )
+            + (
+                "Factual boundaries:\n"
+                + "\n".join(f"- {item}" for item in spec.story_factual_boundaries)
+                + "\n\n"
+                if spec.story_contract_version == 3 and spec.story_factual_boundaries else ""
+            )
+            + (
+                story_evidence_assignment_warning(spec) + "\n\n"
+                if spec.story_contract_version < 3 and story_evidence_assignment_warning(spec)
+                else ""
             )
             + f"Thesis: {spec.narrative.thesis}\n\n"
             f"Treatment: {spec.treatment_summary}\n\n"
@@ -1280,8 +1337,14 @@ class Studio:
             + "\n\n## Ending\n"
             + f"Conclusion: {spec.narrative.conclusion}\n"
             + f"Comment question: {ending.comment_question}\n"
-            + f"Subscribe: {ending.subscribe_reason}\n"
-            + f"Like/share: {ending.like_and_share_prompt}\n"
+            + (
+                f"Like: {ending.like_prompt}\n"
+                f"Share: {ending.share_prompt}\n"
+                f"Subscribe: {ending.subscribe_reason}\n"
+                if spec.closing_contract_version == 3 else
+                f"Subscribe: {ending.subscribe_reason}\n"
+                f"Like/share: {ending.like_and_share_prompt}\n"
+            )
         )
 
     @staticmethod
@@ -1634,6 +1697,7 @@ class Studio:
         closed_captions=None,
         semantic_visuals=False,
         shot_overrides=None,
+        replan_assets=False,
     ):
         from autonomous_studio.workflow.presentation import refresh_preview
 
@@ -1646,6 +1710,7 @@ class Studio:
             closed_captions=closed_captions,
             semantic_visuals=semantic_visuals,
             shot_overrides=shot_overrides,
+            replan_assets=replan_assets,
         )
 
     def automate_assets(self, project_id, *, version, actor="local-user"):
@@ -1767,6 +1832,8 @@ class Studio:
                     {
                         "hook": project.spec.hook,
                         "script": project.spec.narration_script,
+                        "thesis": project.spec.thesis,
+                        "payoff": project.spec.payoff,
                         "loop_bridge": project.spec.loop.bridge_line,
                         "timing": [
                             {
@@ -2328,6 +2395,18 @@ class Studio:
             )
             duration_expansion = None
             if (
+                decision == "approve" and gate == "treatment"
+                and isinstance(project.spec, LongFormSpec)
+                and project.spec.story_contract_version == 3
+                and message.strip()
+            ):
+                from autonomous_studio.domain.longform_feedback import requests_exact_opening
+
+                # Store the user's original message, without cleaning or paraphrasing.
+                project.spec.story_user_requirements.append(message)
+                if requests_exact_opening(message):
+                    project.spec.narrative.opening_exact = True
+            if (
                 decision == "approve"
                 and gate == "script"
                 and isinstance(project.spec, LongFormSpec)
@@ -2723,22 +2802,32 @@ class Studio:
                         },
                     )
                     return project
-            if (
+            research_restart = (
                 isinstance(project.spec, LongFormSpec)
-                and approval
-                and approval.gate in {"treatment", "script", "visual_plan", "runtime", "prototype"}
+                and message.lstrip().lower().startswith("research:")
+                and (
+                    (approval is not None and approval.gate in {
+                        "treatment", "script", "visual_plan", "runtime", "prototype",
+                    })
+                    or (approval is None and bool(project.last_error))
+                )
+            )
+            if isinstance(project.spec, LongFormSpec) and (
+                research_restart or (
+                    approval is not None
+                    and approval.gate in {
+                        "treatment", "script", "visual_plan", "runtime", "prototype",
+                    }
+                )
             ):
+                revision_gate = approval.gate if approval is not None else "research"
                 script_revision = (
-                    approval.gate == "prototype"
+                    revision_gate == "prototype"
                     and message.lstrip().lower().startswith(("script:", "narration:"))
                 )
                 treatment_restart = (
-                    approval.gate == "prototype"
+                    revision_gate in {"script", "prototype"}
                     and message.lstrip().lower().startswith(("treatment:", "restart:"))
-                )
-                research_restart = (
-                    approval.gate == "prototype"
-                    and message.lstrip().lower().startswith("research:")
                 )
                 previous = project.spec.model_copy(deep=True)
                 original_brief = None
@@ -2755,7 +2844,7 @@ class Studio:
                     )
                 project.version += 1
                 if (
-                    approval.gate in {"treatment", "script", "runtime"}
+                    revision_gate in {"treatment", "script", "runtime"}
                     or script_revision
                     or treatment_restart
                     or research_restart
@@ -2789,7 +2878,7 @@ class Studio:
                     fresh_brief = original_brief.model_copy(deep=True)
                     project.longform_research_plan = None
                     project.spec = LongFormSpec(
-                        story_contract_version=previous.story_contract_version,
+                        story_contract_version=3,
                         brief=fresh_brief,
                         narrative={
                             "viewer_promise": fresh_brief.viewer_promise,
@@ -2800,7 +2889,7 @@ class Studio:
                     )
                     next_state = State.LONGFORM_FOUNDATION_READY
                     stage = "longform-research-restart"
-                elif approval.gate == "treatment" or treatment_restart:
+                elif revision_gate == "treatment" or treatment_restart:
                     if treatment_restart:
                         # The previous render's exact ceiling is not an editorial limit
                         # on the newly written story. A longer script still needs review.
@@ -2808,7 +2897,7 @@ class Studio:
                             600, previous.brief.duration_policy.expansion_maximum_seconds
                         )
                     project.spec = LongFormSpec(
-                        story_contract_version=previous.story_contract_version,
+                        story_contract_version=3,
                         brief=previous.brief,
                         narrative={
                             "viewer_promise": previous.brief.viewer_promise,
@@ -2823,7 +2912,7 @@ class Studio:
                         if treatment_restart
                         else "longform-treatment-revision"
                     )
-                elif approval.gate in {"script", "runtime"} or script_revision:
+                elif revision_gate in {"script", "runtime"} or script_revision:
                     for chapter in previous.chapters:
                         chapter.narration_blocks = []
                         chapter.visual_beats = []
@@ -2836,6 +2925,7 @@ class Studio:
                     project.spec = previous
                     next_state = State.LONGFORM_VISUAL_PLANNING
                     stage = "longform-visual-plan-revision"
+                self._initialize_whole_story_policy(project)
                 old, project.state = project.state, next_state
                 output = self.repo.attempt_dir(project, stage)
                 self._json(
@@ -2845,7 +2935,7 @@ class Studio:
                     project.spec.brief.research.model_dump(mode="json"),
                     "research",
                 )
-                if approval.gate in {"script", "visual_plan", "runtime", "prototype"}:
+                if revision_gate in {"script", "visual_plan", "runtime", "prototype"}:
                     self._json(
                         project,
                         output,
@@ -2853,7 +2943,7 @@ class Studio:
                         project.spec.model_dump(mode="json"),
                         "longform_treatment",
                     )
-                if approval.gate in {"visual_plan", "prototype"}:
+                if revision_gate in {"visual_plan", "prototype"}:
                     self._json(
                         project,
                         output,
@@ -2870,7 +2960,7 @@ class Studio:
                 )
                 self.repo.save(
                     project,
-                    f"longform_{approval.gate}_revision_requested",
+                    f"longform_{revision_gate}_revision_requested",
                     {
                         "from": old,
                         "to": next_state,
@@ -2972,7 +3062,7 @@ class Studio:
                 treatment_replan_from_script_failure = (
                     project.state == State.LONGFORM_SCRIPTING
                     and bool(project.last_error)
-                    and message.lstrip().lower().startswith("treatment:")
+                    and message.lstrip().lower().startswith(("treatment:", "restart:"))
                 )
                 project.version += 1
                 project.last_error = project.last_error_code = None
@@ -2980,7 +3070,7 @@ class Studio:
                     # Explicitly return to the human treatment gate. An ordinary
                     # script revision keeps the approved treatment instead.
                     project.spec = LongFormSpec(
-                        story_contract_version=previous.story_contract_version,
+                        story_contract_version=3,
                         brief=previous.brief,
                         narrative={
                             "viewer_promise": previous.brief.viewer_promise,
@@ -3059,7 +3149,7 @@ class Studio:
                 }:
                     project.longform_continuity = None
                     project.spec = LongFormSpec(
-                        story_contract_version=previous.story_contract_version,
+                        story_contract_version=3,
                         brief=previous.brief,
                         narrative={
                             "viewer_promise": previous.brief.viewer_promise,
@@ -3075,7 +3165,7 @@ class Studio:
                     revised_brief = brief or previous.brief
                     revised_brief.research.requirements.append("Human feedback: " + message)
                     project.spec = LongFormSpec(
-                        story_contract_version=previous.story_contract_version,
+                        story_contract_version=3,
                         brief=revised_brief,
                         narrative={
                             "viewer_promise": revised_brief.viewer_promise,
@@ -3087,6 +3177,7 @@ class Studio:
                     project.longform_research_plan = None
                     next_state = State.LONGFORM_FOUNDATION_READY
                     research_reused = False
+                self._initialize_whole_story_policy(project)
                 old, project.state = project.state, next_state
                 output = self.repo.attempt_dir(project, "longform-revision")
                 self._json(

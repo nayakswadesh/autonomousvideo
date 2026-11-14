@@ -1,5 +1,7 @@
 # Long-form planner and storytelling refactor — deferred implementation plan
 
+**Writing update, 14 November 2026:** The [whole-story writing plan](long-form-whole-story-writing-plan.md) replaces earlier chapter-writing and essential-claim coverage requirements for new projects and fresh structure/research replans. Visual-planner refactoring and its existing contracts remain separate. Older entries below are retained as implementation history.
+
 Status: **points 1–5 implemented for future long-form projects; full live proof (point 6) pending**  
 Recorded: 2026-10-07  
 Scope: long-form production only. **Shorts model routing and workflow remain unchanged.**

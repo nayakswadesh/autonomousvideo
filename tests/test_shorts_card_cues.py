@@ -80,3 +80,68 @@ def test_metric_pair_uses_centering_only_for_single_line_values():
     assert wrapped["text_y"] == wrapped["box"][1]
     assert all(r["contrast_estimate"] >= 4.5 for r in (single, wrapped))
 
+
+@pytest.mark.parametrize("value,line_count", [
+    ("One short label", 1),
+    ('“Nobody survives” not established', 2),
+    ("First statement\nSecond statement\nThird statement", 3),
+])
+def test_block_centering_preserves_font_and_wrapping(value, line_count):
+    centered, original = Image.new("RGBA", (300, 200)), Image.new("RGBA", (300, 200))
+    records, baseline = [], []
+    rect = (10, 20, 290, 180)
+    text_box(ImageDraw.Draw(centered), value, rect, 31, "white",
+             center_block=True, records=records)
+    text_box(ImageDraw.Draw(original), value, rect, 31, "white", records=baseline)
+    bounds = centered.getbbox()
+    assert records[0]["lines"] == line_count
+    assert records[0]["lines"] == baseline[0]["lines"]
+    assert records[0]["font_size"] == baseline[0]["font_size"]
+    assert abs((bounds[1] + bounds[3]) / 2 - 100) <= 1
+    assert 20 <= bounds[1] < bounds[3] <= 180
+    assert bounds[0] == original.getbbox()[0]  # Horizontal alignment is unchanged.
+
+
+@pytest.mark.parametrize("alternatives", [
+    ["Deaths confirmed", '“Nobody survives” not established'],
+    ["One short label", "A longer explanation that wraps across the card", "Another label"],
+    ["One short label", "First line\nSecond line\nThird line"],
+])
+def test_only_qualitative_comparison_centers_complete_blocks_inside_existing_cards(alternatives):
+    shot = TypeAdapter(Shot).validate_python({
+        "id": "comparison", "kind": "qualitative_comparison", "start": 0, "duration": 10,
+        "title": "What the evidence shows", "motion": "hold", "alternatives": alternatives,
+        "takeaway": "Keep the distinctions clear",
+    })
+    brief = SimpleNamespace(
+        width=540, height=960, duration=10,
+        visual_style=SimpleNamespace(
+            background="#101923", foreground="#f0efe8", accent="#eab878"
+        ),
+    )
+    project = SimpleNamespace(
+        prepared_voices=[],
+        spec=SimpleNamespace(brief=brief, shots=[shot], presentation=Presentation(),
+                             closed_captions=False),
+    )
+    records = []
+    scene(project, shot, .9, records=records)
+    labels = [r for r in records if r["text"] in alternatives]
+    assert len(labels) == len(alternatives)
+    for record in labels:
+        mask = Image.new("RGBA", (540, 960))
+        text_box(ImageDraw.Draw(mask), record["text"], record["box"], record["font_size"],
+                 "white", minimum=record["font_size"], center_block=True)
+        bounds = mask.getbbox()
+        assert abs((bounds[1] + bounds[3]) / 2 -
+                   (record["box"][1] + record["box"][3]) / 2) <= 1
+        assert record["text_y"] > record["box"][1]
+        assert record["contrast_estimate"] >= 4.5
+
+
+def test_block_centering_still_rejects_text_that_cannot_fit_at_the_minimum_font():
+    with pytest.raises(ValueError, match="readable safe area"):
+        text_box(ImageDraw.Draw(Image.new("RGBA", (300, 80))),
+                 "First line\nSecond line\nThird line", (10, 10, 290, 40), 31,
+                 "white", minimum=20, center_block=True)
+

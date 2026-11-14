@@ -53,6 +53,8 @@ async def refresh_curated_visual_plan(studio, project, selections: dict[str, str
     discovery = studio.authentic_media_discovery or WikimediaCommonsDiscovery(
         studio.live_client.http
     )
+    if isinstance(discovery, WikimediaCommonsDiscovery):
+        discovery.set_visual_context(draft)
     found = {}
     previously_verified = {
         asset.id: asset
@@ -709,6 +711,8 @@ async def prepare_longform_visual_plan(studio, project, output):
                     )
                 )
             validate_visual_choice_rationales(draft)
+            if isinstance(discovery, WikimediaCommonsDiscovery):
+                discovery.set_visual_context(draft)
             found = {}
             discovery_failures = {}
             for request in draft.assets:

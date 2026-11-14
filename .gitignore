@@ -20,8 +20,12 @@ music/assets/*.wav
 
 # Local production, experiments, and reproducible test output are not source.
 /out/
+/output/
 /.pytest*/
 /.test-run*/
+/.test-tmp*/
+/.codex-attachments/
+*.lnk
 /tests/_tmp*/
 /cryo knowledge/
 /Start Telegram Worker.exe

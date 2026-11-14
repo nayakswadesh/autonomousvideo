@@ -89,6 +89,8 @@ def test_semantic_stage_persists_chapter_and_reuses_it_on_retry(tmp_path, monkey
         longform_media={"image1": SimpleNamespace(sha256="b" * 64)},
         longform_semantic_decisions={},
         longform_semantic_hashes={},
+        creation_settings={},
+        version=1,
         live_models={},
         artifacts=[],
         model_dump=lambda **_: {

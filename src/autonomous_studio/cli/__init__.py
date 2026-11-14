@@ -245,7 +245,11 @@ def rebuild_longform(
         Path | None, typer.Option(help="Reuse reviewed chapter decisions from a pilot run")
     ] = None,
     reuse_approved_semantic: Annotated[
-        bool, typer.Option(help="Versioned presentation rebuild; reuse approved semantic decisions without model calls")
+        bool,
+        typer.Option(
+            help="Versioned presentation rebuild; reuse approved semantic decisions without "
+            "model calls"
+        ),
     ] = False,
 ):
     """Rebuild a pending long-form preview with the production visual director."""
@@ -460,13 +464,13 @@ def doctor():
 @app.command("youtube-auth")
 @guarded
 def youtube_auth(expected_channel: str):
-    """Authorize this laptop to upload private videos to the selected YouTube channel."""
+    """Authorize private uploads and read-only analytics for the selected channel."""
     from autonomous_studio.providers.youtube import authorize_youtube
 
     channel = authorize_youtube(expected_channel)
     typer.echo(
         f"YouTube authorization saved for {channel['channel_title']} "
-        f"({channel['channel_id']}). Private uploads are ready."
+        f"({channel['channel_id']}). Private uploads and read-only analytics are ready."
     )
 
 
@@ -478,6 +482,38 @@ def upload_youtube_short(ctx: typer.Context, project_id: str):
 
     result = YouTubePublisher(studio(ctx).repo).publish(project_id)
     typer.echo(json.dumps(result.model_dump(mode="json"), indent=2))
+
+
+@app.command("collect-youtube-analytics")
+@guarded
+def collect_youtube_analytics(
+    ctx: typer.Context,
+    project_id: Annotated[str | None, typer.Argument()] = None,
+):
+    """Collect read-only YouTube metrics for one project or every confirmed upload."""
+    from autonomous_studio.providers.youtube_analytics import YouTubeAnalyticsCollector
+
+    result = YouTubeAnalyticsCollector(studio(ctx).repo).collect(project_id, trigger="cli")
+    typer.echo(json.dumps(result, indent=2))
+
+
+@app.command("youtube-analytics-report")
+@guarded
+def youtube_analytics_report(ctx: typer.Context, project_id: str):
+    """Render the latest locally stored analytics report without contacting YouTube."""
+    from autonomous_studio.providers.youtube_analytics import YouTubeAnalyticsCollector
+
+    result = YouTubeAnalyticsCollector(studio(ctx).repo).write_project_report(project_id)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@app.command("youtube-analytics-status")
+@guarded
+def youtube_analytics_status(ctx: typer.Context):
+    """Show the analytics database and most recent collection attempt."""
+    from autonomous_studio.providers.youtube_analytics import YouTubeAnalyticsCollector
+
+    typer.echo(json.dumps(YouTubeAnalyticsCollector(studio(ctx).repo).status(), indent=2))
 
 
 @app.command()

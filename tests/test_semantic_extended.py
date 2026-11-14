@@ -8,6 +8,7 @@ from PIL import Image, ImageChops
 from pydantic import TypeAdapter, ValidationError
 
 from autonomous_studio.rendering.semantic_diagrams import (
+    CausalScene,
     Scene,
     _Draw,
     _wrapped_card_lines,
@@ -18,6 +19,26 @@ from autonomous_studio.rendering.semantic_diagrams import (
 
 STUDIES = Path(__file__).resolve().parents[1] / "examples/semantic_extended_studies.json"
 ADAPTER = TypeAdapter(list[Scene])
+
+
+@pytest.mark.parametrize("treatment", ["chain", "mechanism"])
+def test_causal_renderer_owned_copy_passes_strict_font_preflight(treatment):
+    scene = CausalScene.model_validate({
+        "id": "generic-cause", "family": "causal", "treatment": treatment,
+        "topic": "Water power", "title": "How the wheel moves",
+        "narration": "A pump starts. Water flows. A wheel turns.", "duration": 8,
+        "stages": [
+            {"label": label, "anchor": anchor, "symbol": "box",
+             "graphic_visible": False, "at": at}
+            for label, anchor, at in [
+                ("Pump starts", "A pump starts", 0),
+                ("Water flows", "Water flows", 2),
+                ("Wheel turns", "A wheel turns", 4),
+            ]
+        ],
+    })
+    # Exercises the actual template, including its fixed caption, at all reveals.
+    validate_scene_layout(scene)
 
 
 def test_six_additional_families_have_two_distinct_treatments_each():

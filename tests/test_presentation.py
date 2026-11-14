@@ -441,6 +441,35 @@ def test_pending_preview_refresh_is_versioned_and_reuses_provider_inputs(tmp_pat
     assert len([a for a in result.approvals if a.decision == "pending"]) == 1
 
 
+def test_asset_only_replan_keeps_script_audio_budget_and_approval_history(tmp_path, brief):
+    from autonomous_studio.domain.models import AutoAssetPolicy
+    studio = Studio(tmp_path / "asset-replan")
+    studio.renderer = FakeRenderer(studio.repo)
+    original = asyncio.run(studio.run(studio.create(brief, review_policy="preview").id))
+    original.auto_assets = AutoAssetPolicy(max_image_requests=10, music_catalog="fixture.yaml")
+    studio.repo.save(original, "fixture_enable_assets", {})
+    voices = [voice.asset.artifact.sha256 for voice in original.prepared_voices]
+    words = [v.spoken_text for s in original.spec.shots for v in s.voice_segments]
+    pending_id = original.pending().id
+    refreshed = studio.refresh_preview(original.id, version=original.version,
+                                      reason="A clearer subject image", replan_assets=True)
+    assert refreshed.version == original.version + 1
+    assert refreshed.state == State.ASSETS_PREPARING
+    assert not refreshed.pending()
+    assert next(a for a in refreshed.approvals if a.id == pending_id).decision == "superseded"
+    assert [voice.asset.artifact.sha256 for voice in refreshed.prepared_voices] == voices
+    assert [v.spoken_text for s in refreshed.spec.shots for v in s.voice_segments] == words
+    assert refreshed.spec.narration_script == original.spec.narration_script
+    assert refreshed.spec.audio_assets
+    assert refreshed.auto_assets.max_image_requests == 10
+    assert refreshed.asset_plan is None and refreshed.spec.presentation is None
+    assert not refreshed.generated_visuals
+    assert refreshed.image_requests == refreshed.asset_plan_attempts == 0
+    assert not refreshed.current_artifacts("asset_plan")
+    assert not refreshed.current_artifacts("visual_asset")
+    assert studio.repo.events(original.id)[-1]["kind"] == "assets_replan_requested"
+
+
 def test_completed_preview_refresh_can_correct_captions_without_provider_calls(tmp_path, brief):
     studio = Studio(tmp_path / "completed-refresh")
     studio.renderer = FakeRenderer(studio.repo)

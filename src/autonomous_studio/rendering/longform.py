@@ -98,6 +98,21 @@ def chapter_input_hash(project, chapter, music):
                 if decision.mode == "diagram"
             },
         }
+    from autonomous_studio.workflow.presentation_selection import enabled
+
+    if enabled(project):
+        from autonomous_studio.rendering.presentation import PRESENTATION_RENDER_VERSION
+
+        data["presentations"] = {
+            "renderer": PRESENTATION_RENDER_VERSION,
+            "policy": project.creation_settings["longform_presentation_policy"],
+            "selections": {
+                key: selection.model_dump(mode="json")
+                for key, selection in project.longform_presentation_selections.get(
+                    chapter.id, {}
+                ).items()
+            },
+        }
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -336,6 +351,9 @@ def render_chapter(
                 "chapter_id": chapter.id,
                 "source": "approved narration and measured word timing",
             }
+        from autonomous_studio.workflow.presentation_selection import apply_saved_presentations
+
+        motion_plan = apply_saved_presentations(project, motion_plan)
         write_json(output / "motion-plan.json", motion_plan.model_dump(mode="json"))
         write_json(output / "motion-planner-report.json", report)
         render_motion_silent(

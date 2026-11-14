@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,7 @@ from autonomous_studio.providers.asset_planner import (
     validate_asset_plan,
 )
 from autonomous_studio.providers.http import RemoteError
-from autonomous_studio.providers.images import AssetPreparationError, OpenAIImages
+from autonomous_studio.providers.images import AssetPreparationError, OpenAIImages, image_prompt
 from autonomous_studio.providers.mock import MockDirector, tone
 from autonomous_studio.providers.music_catalog import select_music
 from autonomous_studio.providers.openai import OpenAIClient, strict_schema
@@ -126,8 +127,16 @@ def test_archival_media_retains_source_derivative_and_rights(tmp_path, brief, ca
         shot_ids=[project.spec.shots[0].id],
     )
     output = studio.repo.attempt_dir(project, "archive") / "archive-one.png"
+    from autonomous_studio.providers.archival_relevance import RelevanceDecision
+
+    class VerifiedFixture:
+        async def verify(self, picture, requirement, metadata):
+            return RelevanceDecision(matched=True, reason="Fixture visibly matches the requirement")
+
     acquired = asyncio.run(
-        WikimediaCommonsMedia(ArchiveHTTP(), studio.repo).acquire(project, image, output)
+        WikimediaCommonsMedia(ArchiveHTTP(), studio.repo, VerifiedFixture()).acquire(
+            project, image, output
+        )
     )
 
     assert output.is_file() and acquired.original.width == 1200
@@ -387,10 +396,77 @@ def test_plan_contract_and_reference_validation(tmp_path, brief, catalog):
     http = FakeHTTP([response(plan.model_dump_json())])
     planner = OpenAIAssetPlanner(OpenAIClient(Settings(api_key="test"), tmp_path / "cache", http))
     assert asyncio.run(planner.plan(p)).images == plan.images
+    assert len(http.calls) == 1
+    prompt = str(http.calls[0][1])
+    assert "palette and lighting appropriate to the exact narrated subject" in prompt
+    assert "Do not default to dark" in prompt
+    assert "Do not force every image to be bright" in prompt
+    assert "Style: charcoal/ivory with muted amber accents" not in prompt
+    assert "Write visual_requirement for each image" in prompt
+    assert "preserve the approved story promise" in prompt
+    assert "rather than relying on name recognition" in prompt
+    assert "Prefer a relevant image background for code-rendered overlays" in prompt
+    assert "orientation or visual continuity" in prompt
+    assert "An image need not independently demonstrate" in prompt
+    assert "Use diagram for qualitative_comparison" not in prompt
+    assert "explain the specific reason in visual_rationale" in prompt
+    assert "archival_image_with_diagram_overlay" in prompt
+    assert "Backgrounds do not add new renderer capabilities" in prompt
+    assert "Reuse a relevant image across related shots" in prompt
+    assert "Reserve map for actual geographic map shots" in prompt
+    story = json.loads(http.calls[0][1]["input"].split("\n", 1)[1])["story"]
+    assert story["opening_text"] == p.spec.shots[0].title
+    assert story["thesis"] == (p.spec.thesis or p.spec.brief.thesis)
+    assert story["payoff"] == (p.spec.payoff or p.spec.brief.payoff)
     assert strict_schema(AssetPlan.model_json_schema())["additionalProperties"] is False
     plan.images[0].shot_ids = ["missing"]
     with pytest.raises(ValueError, match="existing"):
         validate_asset_plan(p, plan)
+
+
+def test_irrelevant_archival_results_use_existing_generated_fallback(tmp_path, brief, catalog):
+    from autonomous_studio.providers.archival import ArchivalMediaError
+    from autonomous_studio.workflow.assets import prepare_assets
+    studio, project = setup_project(tmp_path, brief, catalog)
+    plan = asyncio.run(Planner().plan(project))
+    plan.images[0].source_type = "archival"
+    plan.images[0].search_query = "cattle photograph"
+    plan.images[0].visual_requirement = "Actual cattle, not a printed page"
+    for look in plan.display:
+        if look.shot_id in plan.images[0].shot_ids:
+            look.visual_strategy = "archival_image"
+    class FixedPlanner:
+        async def plan(self, *args):
+            return plan
+    class NoRelevantMedia:
+        async def acquire(self, *args):
+            raise ArchivalMediaError("No visually relevant archival image")
+    studio.asset_planner = FixedPlanner()
+    studio.media = NoRelevantMedia()
+    http = FakeHTTP([image_response(), image_response()])
+    client = OpenAIClient(Settings(api_key="test"), tmp_path / "image-cache", http)
+    studio.auto_images = OpenAIImages(client, studio.repo)
+    asyncio.run(prepare_assets(studio, project, studio.repo.attempt_dir(project, "assets")))
+    assert all(item.source_type == "generated" for item in project.generated_visuals)
+    assert project.image_requests == 2
+    assert project.asset_plan.images[0].visual_requirement == "Actual cattle, not a printed page"
+    assert any("No suitable rights-compatible" in change for change in project.production_changes)
+
+
+@pytest.mark.parametrize("direction", [
+    "Sunlit green forest with warm daylight and clearly lit leaves",
+    "A nocturnal landscape with deep blue shadows and moonlight",
+])
+def test_short_image_prompt_preserves_topic_palette_and_constraints(direction):
+    image = ImageBrief(id="palette", prompt=direction, shot_ids=["hook"])
+    prompt = image_prompt(None, image)
+    assert direction in prompt
+    assert "Follow the creative brief's subject-appropriate palette and lighting" in prompt
+    assert "allowing darkness when the subject or setting calls for it" in prompt
+    assert "cohesive charcoal and ivory" not in prompt
+    assert "No embedded text, numbers, labels, watermarks, maps or charts" in prompt
+    assert "No recognizable real people" in prompt
+    assert "keep the upper third quiet for headings" in prompt
 
 
 def test_asset_plan_repairs_use_luna_without_changing_approved_story(

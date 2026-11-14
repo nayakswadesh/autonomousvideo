@@ -26,6 +26,7 @@ from autonomous_studio.providers.longform_visuals import (
     MockLongFormVisualPlanner,
     OpenAILongFormVisualPlanner,
     WikimediaCommonsDiscovery,
+    _safe_generated_fallback,
     materialize_visual_plan,
     validate_beat_partition,
     validate_family_choices,
@@ -38,6 +39,18 @@ from autonomous_studio.workflow.longform_visuals import (
     repair_unrendered_design_beat,
 )
 from autonomous_studio.workflow.spoken_units import chapter_units
+
+
+@pytest.mark.parametrize("prompt,accepted", [
+    ("A boa on a branch. No prey, equipment, text, or implied research apparatus.", True),
+    ("Contemporary editorial illustration of a research laboratory exterior.", True),
+    ("Search for a boa photograph.", False),
+    ("Please search for a boa photograph.", False),
+    ("Source a photograph from a museum collection.", False),
+    ("Use only a verified photograph.", False),
+])
+def test_generated_fallback_lookup_guard_matches_words_not_research(prompt, accepted):
+    assert _safe_generated_fallback(prompt) is accepted
 
 
 @pytest.mark.parametrize(

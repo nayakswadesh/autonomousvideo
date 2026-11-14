@@ -3,7 +3,18 @@
 from PIL import Image, ImageColor
 
 TEXT_CONTRAST_TARGET = 4.5
+TEXT_CONTRAST_COMPARISON_DECIMALS = 1
 BACKING_COLORS = ((13, 20, 28), (247, 245, 240))
+HEADING_COLORS = ("#f0efe8", "#101923")
+
+
+def text_contrast_passes(estimate):
+    """Allow the agreed one-decimal tolerance at the final validation gate.
+
+    Backing selection still aims for the unrounded target. Do not round stored
+    measurements: the tolerance applies only to the pass/fail comparison.
+    """
+    return round(estimate, TEXT_CONTRAST_COMPARISON_DECIMALS) >= TEXT_CONTRAST_TARGET
 
 
 def luminance(rgb):
@@ -58,3 +69,62 @@ def local_backing(image: Image.Image, rect, text_color, *, target=TEXT_CONTRAST_
     if not choices:
         raise ValueError("text color cannot meet contrast target with a local backing")
     return min(choices, key=lambda choice: choice[0])
+
+
+def displayed_contrast(image, text_color):
+    """Screen the actual composited background, without assuming further protection."""
+    histogram = image.convert("L").histogram()
+    color = ImageColor.getrgb(text_color) if isinstance(text_color, str) else text_color
+    return min(contrast_ratio(color, (level,) * 3) for level in (
+        _percentile(histogram, 0.05), _percentile(histogram, 0.95)
+    ))
+
+
+class HeadingContrastPolicy:
+    """One fill/backing per heading across sampled camera positions; no frame flicker."""
+
+    def __init__(self):
+        self.samples = {}
+        self.choices = {}
+
+    def colour(self, value, original):
+        return self.choices.get(value, {}).get("colour", original)
+
+    def treatments(self, value, bounds, background, layer, colour):
+        crops = [Image.alpha_composite(background.crop(box).convert("RGBA"),
+                                       layer.crop(box)).convert("RGB") for box in bounds]
+        if value not in self.choices:
+            self.samples.setdefault(value, []).extend(crops)
+            return [(box, *local_backing(crop, (0, 0, *crop.size), colour))
+                    for box, crop in zip(bounds, crops, strict=True)]
+        choice = self.choices[value]
+        results = []
+        for box, crop in zip(bounds, crops, strict=True):
+            composed = Image.blend(crop, Image.new("RGB", crop.size, choice["backing"]),
+                                   choice["alpha"] / 255)
+            results.append((box, choice["alpha"], displayed_contrast(composed, colour),
+                            choice["backing"]))
+        return results
+
+    def choose(self):
+        for value, crops in self.samples.items():
+            candidates = []
+            for colour in HEADING_COLORS:
+                for backing in BACKING_COLORS:
+                    for alpha in (*range(0, 256, 8), 255):
+                        ratios = []
+                        for crop in crops:
+                            composed = Image.blend(crop, Image.new("RGB", crop.size, backing),
+                                                   alpha / 255)
+                            ratio = displayed_contrast(composed, colour)
+                            if ratio < TEXT_CONTRAST_TARGET:
+                                break
+                            ratios.append(ratio)
+                        else:
+                            candidates.append({"colour": colour, "backing": backing,
+                                               "alpha": alpha, "min_ratio": min(ratios)})
+                            break
+            if not candidates:
+                raise ValueError("No readable local heading treatment")
+            self.choices[value] = min(candidates, key=lambda item: item["alpha"])
+        self.samples.clear()

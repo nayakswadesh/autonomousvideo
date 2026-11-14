@@ -75,11 +75,9 @@ def title_candidates(project) -> list[str]:
     brief = project.spec.brief
     topic = _clean(brief.title or brief.topic)
     hook = _clean(project.spec.hook or brief.hook)
-    choices = []
-    if hook and topic.casefold() not in hook.casefold():
-        choices.append(_limit(f"{hook} — {topic}", 100))
-    choices.extend([_limit(hook, 100), _limit(topic, 100)])
-    choices.extend(_limit(candidate, 100) for candidate in project.spec.candidate_hooks)
+    # The chosen hook is already grounded in the approved story. Unchosen hooks and
+    # the raw topic can promise a different story; do not append either to it.
+    choices = [_limit(hook or topic, 100)]
     return list(dict.fromkeys(choice for choice in choices if choice))[:5]
 
 

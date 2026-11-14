@@ -377,6 +377,32 @@ def test_rejected_cached_response_is_not_replayed(tmp_path):
     assert len(http.calls) == 2
 
 
+def test_short_research_investigates_story_with_existing_contract_and_calls(tmp_path, brief):
+    settings = Settings(api_key="test")
+    http = FakeHTTP(
+        [
+            response("Evidence", [source.url for source in brief.research.sources]),
+            response(brief.research.model_dump_json()),
+        ]
+    )
+    provider = OpenAIResearch(OpenAIClient(settings, tmp_path, http))
+
+    result = asyncio.run(provider.research(brief))
+
+    assert result == brief.research
+    assert len(http.calls) == 2
+    search = http.calls[0][1]
+    prompt = json.dumps(search, ensure_ascii=False)
+    assert "interesting question a newcomer can understand" in prompt
+    assert "clues or mechanism" in prompt
+    assert "equally compelling supported angle" in prompt
+    assert "must not displace contrary evidence or uncertainty" in prompt
+    assert "at most six searches/opens" in prompt
+    assert search["model"] == settings.research_model
+    assert http.calls[1][1]["model"] == settings.research_model
+    assert not provider.repairs
+
+
 def test_research_rejects_unobserved_citations(tmp_path, brief):
     http = FakeHTTP(
         [
@@ -527,6 +553,55 @@ def test_short_writer_gets_evidence_without_preliminary_subject_narration():
     assert context["research"]["claims"]
     assert context["research"]["ranking"]
     assert director_context(brief)["research"]["subjects"][0]["narration"]
+
+
+def test_short_writer_strengthens_story_without_changing_duration_or_handoff():
+    brief = load_brief(Path("examples/earthquake-full.yaml"))
+    prompt = build_narrative_prompt(brief, [])
+
+    assert "available evidence can genuinely resolve" in prompt
+    assert "each sentence should advance the explanation" in prompt
+    assert "before unfamiliar scientific names" in prompt
+    assert "qualification may remain, but must not replace the answer" in prompt
+    assert "45–60 second" in prompt
+    assert "100–108 spoken words" in prompt
+    assert "115-word hard validation ceiling" in prompt
+    assert "WORD FOR WORD as the first sentence" in prompt
+    assert "Ground specific dates, numbers, quotations, events and causal claims" in prompt
+    assert "A countdown must still cover every promised rank" in prompt
+    assert "loop_bridge" in prompt
+    assert "entrance_cues" not in prompt
+
+
+def test_full_short_writer_plans_a_spoken_payoff_and_satisfying_replay():
+    brief = load_brief(Path("examples/earthquake-full.yaml"))
+    prompt = build_narrative_prompt(brief, [])
+    assert "plan the opening promise and closing answer together" in prompt
+    assert "final one or two spoken sentences must deliver the central payoff" in prompt
+    assert "Do not stop at the last supporting fact" in prompt
+    assert "replay should deepen understanding rather than supply a missing answer" in prompt
+    assert "Never withhold the promised answer to force another watch" in prompt
+    assert "removing secondary background details before shortening the payoff" in prompt
+    assert "retain essential qualifications and every promised countdown rank" in prompt
+    assert "read the ending alone" in prompt
+    assert "read the ending immediately followed by the opening" in prompt
+    assert "payoff field must describe the answer actually heard" in prompt
+    assert "Return the exact final complete spoken sentence as loop_bridge" in prompt
+    assert "question to clue to interpretation to answer" in prompt
+    assert "Keep qualifications beside the claims they qualify" in prompt
+    assert "Protect the connective explanation needed to understand that answer" in prompt
+    assert set(NarrativeDraft.model_fields) == {
+        "candidate_hooks", "hook", "thesis", "payoff", "audio_direction",
+        "narrative_beats", "narration_script", "loop_bridge",
+    }
+
+
+def test_prototype_short_does_not_inherit_full_story_ending_contract(brief):
+    assert brief.production_mode != "full"
+    prompt = build_narrative_prompt(brief, [])
+    assert "Return an empty loop_bridge" in prompt
+    assert "18–34 spoken words" in prompt
+    assert "plan the opening promise and closing answer together" not in prompt
 
 
 def test_short_writer_requires_rank_names_only_for_countdowns():

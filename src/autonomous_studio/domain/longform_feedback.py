@@ -16,6 +16,17 @@ _QUOTA = re.compile(
     r"no more than|maximum|exactly|only|requests? used)\b",
     re.I,
 )
+_EXACT_OPENING = re.compile(
+    r"(?:^|[.!?;\n])\s*(?:please\s+)?(?:keep|preserve)\s+"
+    r"(?:(?:this|the|my|our|approved|proposed)\s+)*"
+    r"(?:opening|hook)(?:\s+(?:sentence|line|wording))?\s+(?:exactly|verbatim)\b",
+    re.I,
+)
+
+
+def requests_exact_opening(text: str) -> bool:
+    """Only explicit wording locks bind the proposed opening verbatim."""
+    return bool(_EXACT_OPENING.search(text))
 
 
 def has_image_quota(text: str) -> bool:
@@ -41,6 +52,15 @@ def relevant_longform_feedback(project) -> list[str]:
     ]
     if restart_indices:
         revisions = revisions[restart_indices[-1] :]
-    return [
+    messages = [
         clean for item in revisions if (clean := remove_image_quotas(item.message, clauses=True))
     ]
+    # New approvals record requirements explicitly. Never reinterpret historical
+    # approval messages or migrate an old approved contract when it is reopened.
+    spec = getattr(project, "spec", None)
+    if getattr(spec, "story_contract_version", 1) == 3:
+        for requirement in spec.story_user_requirements:
+            clean = remove_image_quotas(requirement, clauses=True)
+            if clean and clean not in messages:
+                messages.append(clean)
+    return messages

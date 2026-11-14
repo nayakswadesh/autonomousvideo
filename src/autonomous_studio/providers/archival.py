@@ -52,13 +52,16 @@ def _compatible_license(metadata) -> tuple[str, str] | None:
 
 
 def archival_fingerprint(image) -> str:
+    identity = {
+        "provider": "wikimedia-commons",
+        "query": image.search_query.strip(),
+        "image_id": image.id,
+    }
+    if image.visual_requirement:
+        identity["visual_requirement"] = image.visual_requirement
     return hashlib.sha256(
         json.dumps(
-            {
-                "provider": "wikimedia-commons",
-                "query": image.search_query.strip(),
-                "image_id": image.id,
-            },
+            identity,
             sort_keys=True,
         ).encode()
     ).hexdigest()
@@ -69,10 +72,12 @@ class WikimediaCommonsMedia:
 
     endpoint = "https://commons.wikimedia.org/w/api.php"
 
-    def __init__(self, http, repo):
-        self.http, self.repo = http, repo
+    def __init__(self, http, repo, verifier=None):
+        self.http, self.repo, self.verifier = http, repo, verifier
 
     async def acquire(self, project, image, output: Path) -> AcquiredMedia:
+        if self.verifier is None:
+            raise ArchivalMediaError("Archival relevance verification is unavailable")
         params = {
             "action": "query",
             "format": "json",
@@ -113,33 +118,49 @@ class WikimediaCommonsMedia:
                 "No compatible public-domain, CC0 or CC BY archival image was found"
             )
 
-        page, info, metadata, license_info, url, source_page = candidates[0]
-        if urlsplit(url).scheme != "https" or urlsplit(source_page).scheme != "https":
-            raise ArchivalMediaError("Archival media requires HTTPS source URLs")
-        content = await self.http.get(
-            url,
-            {"User-Agent": "AutonomousStudio/0.9 (local documentary production)"},
-            timeout=120,
-            service="Wikimedia Commons media",
-            attempts=2,
-        )
-        if len(content) > 25_000_000:
-            raise ArchivalMediaError("Archival image exceeds the 25 MB source cap")
-        try:
-            with Image.open(io.BytesIO(content)) as opened:
-                opened.load()
-                if opened.format not in {"JPEG", "PNG"} or min(opened.size) < 400:
-                    raise ValueError("unsupported image format or resolution")
-                source_format = opened.format
-                source_width, source_height = opened.size
-                portrait = ImageOps.fit(
-                    opened.convert("RGB"),
-                    (864, 1536),
-                    method=Image.Resampling.LANCZOS,
-                    centering=(0.5, 0.5),
-                )
-        except (OSError, ValueError) as exc:
-            raise ArchivalMediaError("Archival source failed image validation") from exc
+        reviews = []
+        review_path = output.with_suffix(".relevance.json")
+        for page, info, metadata, license_info, url, source_page in candidates[:3]:
+            if urlsplit(url).scheme != "https" or urlsplit(source_page).scheme != "https":
+                raise ArchivalMediaError("Archival media requires HTTPS source URLs")
+            content = await self.http.get(
+                url,
+                {"User-Agent": "AutonomousStudio/0.9 (local documentary production)"},
+                timeout=120, service="Wikimedia Commons media", attempts=2,
+            )
+            if len(content) > 25_000_000:
+                raise ArchivalMediaError("Archival image exceeds the 25 MB source cap")
+            try:
+                with Image.open(io.BytesIO(content)) as opened:
+                    opened.load()
+                    if opened.format not in {"JPEG", "PNG"} or min(opened.size) < 400:
+                        raise ValueError("unsupported image format or resolution")
+                    source_format = opened.format
+                    source_width, source_height = opened.size
+                    portrait = ImageOps.fit(
+                        opened.convert("RGB"), (864, 1536),
+                        method=Image.Resampling.LANCZOS, centering=(0.5, 0.5),
+                    )
+            except (OSError, ValueError) as exc:
+                raise ArchivalMediaError("Archival source failed image validation") from exc
+            requirement = image.visual_requirement.strip() or image.prompt
+            candidate_metadata = {
+                "title": _field(metadata, "ObjectName") or _plain(page.get("title")),
+                "description": _field(metadata, "ImageDescription")[:1200],
+                "source_page": source_page,
+            }
+            # Persist the candidate before calling the service so a failure is diagnosable.
+            review = {**candidate_metadata, "status": "checking"}
+            reviews.append(review)
+            write_json(review_path, {"requirement": requirement, "candidates": reviews})
+            decision = await self.verifier.verify(portrait, requirement, candidate_metadata)
+            review.update(status="accepted" if decision.matched else "rejected",
+                          reason=decision.reason, model=getattr(self.verifier, "model", "test"))
+            write_json(review_path, {"requirement": requirement, "candidates": reviews})
+            if decision.matched:
+                break
+        else:
+            raise ArchivalMediaError("No visually relevant archival image in the three-candidate shortlist")
 
         suffix = ".jpg" if source_format == "JPEG" else ".png"
         original_path = output.with_name(output.stem + ".original" + suffix)
@@ -215,6 +236,7 @@ class WikimediaCommonsMedia:
                 "personality_privacy_review": "required",
                 "original_artifact_id": original.id,
                 "visual_artifact_id": visual.id,
+                "relevance_reviews": reviews,
             },
         )
         metadata_artifact = self.repo.artifact(

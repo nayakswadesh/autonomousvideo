@@ -94,6 +94,10 @@ def test_gemini_voice_cache_and_project_provider_isolation(tmp_path, format):
     second = asyncio.run(provider.synthesize(project, segment, project.spec.brief.voice, 0, out))
     assert len(http.calls) == 1
     assert http.calls[0][0] == ENDPOINT
+    sent = http.calls[0][1]["input"][0]["content"][0]
+    assert sent["text"] == segment.spoken_text
+    style = sent["annotations"][0]["style"]
+    assert ("interested newcomer" in style) == (format == "longform")
     assert first.artifact.provider == "gemini"
     assert second.duration > 0
     with wave.open(str(out), "rb") as source:

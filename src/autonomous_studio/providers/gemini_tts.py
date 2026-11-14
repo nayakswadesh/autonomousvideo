@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from time import perf_counter
 
+from autonomous_studio.audio.delivery import gemini_delivery_profile
 from autonomous_studio.audio.mixer import pcm_metrics
 from autonomous_studio.domain.models import VoiceAsset
 from autonomous_studio.rendering.ffmpeg import FFmpeg
@@ -17,7 +18,7 @@ from autonomous_studio.rendering.ffmpeg import FFmpeg
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 
-def gemini_speech_payload(model, segment, spec):
+def gemini_speech_payload(model, segment, spec, *, delivery_profile=None):
     if not segment.spoken_text.strip():
         raise ValueError("Gemini TTS requires nonempty approved narration")
     style = (
@@ -27,6 +28,9 @@ def gemini_speech_payload(model, segment, spec):
         "do not rush or add, omit, or paraphrase words. "
         f"Language: {spec.language}."
     )
+    if delivery_profile:
+        # Performance direction belongs in metadata, never in the approved words.
+        style += " " + delivery_profile["style"]
     if spec.pronunciation_notes or segment.important_pronunciations:
         style += " Pronunciation: " + "; ".join(
             spec.pronunciation_notes + segment.important_pronunciations
@@ -81,7 +85,9 @@ class GeminiVoice:
 
     async def synthesize(self, project, segment, spec, start, output):
         model = project.live_models.get("longform_tts_model", self.settings.longform_tts_model)
-        payload = gemini_speech_payload(model, segment, spec)
+        payload = gemini_speech_payload(
+            model, segment, spec, delivery_profile=gemini_delivery_profile(project)
+        )
         cache = gemini_cache_path(
             self.cache, payload, project.creation_settings.get("fresh_media_epoch")
         )

@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 
 from autonomous_studio.audio.alignment import estimated_words, phrase_start
+from autonomous_studio.audio.delivery import gemini_delivery_profile
 from autonomous_studio.domain.formats import get_format_profile
 from autonomous_studio.domain.models import (
     LongFormRuntimeProposal,
@@ -61,6 +62,7 @@ def _checkpoint_json(studio, project, output, stem, value, role):
 
 def _voice_signature(project, block):
     provider = project.spec.brief.voice.provider
+    profile = gemini_delivery_profile(project)
     return hashlib.sha256(
         json.dumps(
             {
@@ -73,6 +75,7 @@ def _voice_signature(project, block):
                     else project.live_models.get("tts_model", "mock-tts")
                 ),
                 "fresh_media_epoch": project.creation_settings.get("fresh_media_epoch"),
+                **({"delivery_profile": profile} if profile else {}),
             },
             sort_keys=True,
         ).encode()
@@ -288,6 +291,7 @@ async def prepare_longform_audio(studio, project):
                         project.live_models.get("longform_tts_model", "gemini-3.8-flash-tts"),
                         segment,
                         project.spec.brief.voice,
+                        delivery_profile=gemini_delivery_profile(project),
                     )
                     cache = gemini_cache_path(
                         studio.live_client.cache, payload,
@@ -579,9 +583,24 @@ async def prepare_longform_semantic_decisions(studio, project, *, max_new_chapte
         plan, report = apply_semantic_decisions(
             project.model_dump(mode="json"), chapter.id, base, speech_windows, batch
         )
+        from autonomous_studio.workflow.presentation_selection import select_presentations
+
+        previous_layouts = {
+            key: value.model_dump(mode="json")
+            for key, value in getattr(project, "longform_presentation_selections", {}).get(
+                chapter.id, {}
+            ).items()
+        }
+        plan, presentation_report = select_presentations(project, plan)
+        presentation_changed = previous_layouts != {
+            key: value.model_dump(mode="json")
+            for key, value in getattr(project, "longform_presentation_selections", {}).get(
+                chapter.id, {}
+            ).items()
+        }
         project.longform_semantic_decisions[chapter.id] = batch
         project.longform_semantic_hashes[chapter.id] = key
-        if not reused or not any(
+        if presentation_changed or not reused or not any(
             artifact.role == f"longform_semantic_decisions_{chapter.id}"
             for artifact in project.current_artifacts()
         ):
@@ -589,11 +608,17 @@ async def prepare_longform_semantic_decisions(studio, project, *, max_new_chapte
             write_json(output / "decisions.json", batch.model_dump(mode="json"))
             write_json(output / "decision-report.json", report)
             write_json(output / "motion-plan.json", plan.model_dump(mode="json"))
-            for name, role in (
+            artifact_roles = [
                 ("decisions.json", f"longform_semantic_decisions_{chapter.id}"),
                 ("decision-report.json", f"longform_semantic_report_{chapter.id}"),
                 ("motion-plan.json", f"longform_semantic_plan_{chapter.id}"),
-            ):
+            ]
+            if presentation_report["policy"] != "original":
+                write_json(output / "presentation-selection-report.json", presentation_report)
+                artifact_roles.append(
+                    ("presentation-selection-report.json", f"longform_presentations_{chapter.id}")
+                )
+            for name, role in artifact_roles:
                 project.artifacts.append(studio.repo.artifact(project, output / name, role))
             studio.repo.save(
                 project,
