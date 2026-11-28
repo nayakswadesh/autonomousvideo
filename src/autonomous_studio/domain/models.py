@@ -666,6 +666,8 @@ class LongFormBrief(Model):
 
 
 ProjectBrief = Annotated[Brief | LongFormBrief, Field(discriminator="format")]
+FULL_SHORT_MIN_SHOTS = 6
+FULL_SHORT_MAX_SHOTS = 18
 
 
 def validate_story_scope(spec: "VideoSpec"):
@@ -675,8 +677,10 @@ def validate_story_scope(spec: "VideoSpec"):
         if len(spec.shots) > 6:
             raise ValueError("prototype stories support at most six shots")
         return
-    if not 6 <= len(spec.shots) <= 18:
-        raise ValueError("full productions require 6–18 shots")
+    if not FULL_SHORT_MIN_SHOTS <= len(spec.shots) <= FULL_SHORT_MAX_SHOTS:
+        raise ValueError(
+            f"full productions require {FULL_SHORT_MIN_SHOTS}–{FULL_SHORT_MAX_SHOTS} shots"
+        )
     research = brief.research
     ranked = [s for s in research.subjects if s.rank is not None]
     if brief.expected_rank_count is None and not ranked:
@@ -1400,6 +1404,7 @@ class PublicationPackage(Model):
     title: str
     description: str
     hashtags: list[str] = Field(max_length=3)
+    video_tags: list[str] | None = None
     title_artifact_id: str
     description_artifact_id: str
     metadata_artifact_id: str
@@ -1413,7 +1418,9 @@ class PublicationPackage(Model):
 class YouTubeUpload(Model):
     id: str
     project_version: int = Field(ge=1)
-    status: Literal["uploading", "uploaded", "uploaded_thumbnail_failed", "ambiguous"]
+    status: Literal[
+        "uploading", "thumbnail_pending", "uploaded", "uploaded_thumbnail_failed", "ambiguous"
+    ]
     started_at: str = Field(default_factory=now)
     completed_at: str | None = None
     video_id: str | None = None

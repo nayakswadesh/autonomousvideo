@@ -33,6 +33,9 @@ class FakeYouTube:
             raise self.thumbnail_error
         return {"items": []}
 
+    def video_state(self, video_id):
+        return {"items": [{"id": video_id, "processingDetails": {"processingStatus": "succeeded"}}]}
+
 
 def test_legacy_upload_scope_remains_usable_until_analytics_reauthorization(
     tmp_path, monkeypatch
@@ -166,7 +169,7 @@ def completed_project(tmp_path, brief):
                 "snippet": {
                     "title": "A private test",
                     "description": "Description",
-                    "tags": ["science"],
+                    "tags": ["Earthquake history", "seismology"],
                     "categoryId": "27",
                     "defaultLanguage": "en",
                 },
@@ -231,6 +234,7 @@ def test_private_upload_uses_cleared_package_and_is_idempotent(tmp_path, brief):
     }
     assert len(client.thumbnails) == 1
     payload = client.uploads[0][1]
+    assert payload["snippet"]["tags"] == ["Earthquake history", "seismology"]
     assert payload["snippet"]["defaultLanguage"] == "en"
     assert payload["snippet"]["defaultAudioLanguage"] == "en"
     assert payload["paidProductPlacementDetails"] == {"hasPaidProductPlacement": False}
@@ -342,9 +346,10 @@ def diagnostic_records(repo, project_id):
 
 
 class ObservedYouTube(FakeYouTube):
-    def __init__(self, **kwargs):
+    def __init__(self, *, statuses=(), **kwargs):
         super().__init__(**kwargs)
         self.calls = []
+        self.statuses = iter(statuses)
 
     def upload_video(self, video, body):
         self.calls.append("video_upload")
@@ -354,7 +359,7 @@ class ObservedYouTube(FakeYouTube):
         self.calls.append("video_state")
         return {"items": [{"id": video_id,
             "status": {"uploadStatus": "uploaded", "privacyStatus": "private"},
-            "processingDetails": {"processingStatus": "processing",
+            "processingDetails": {"processingStatus": next(self.statuses, "succeeded"),
                                   "thumbnailsAvailability": "inProgress"},
             "contentDetails": {"hasCustomThumbnail": False},
             "snippet": {"description": "DO_NOT_LOG_THIS", "thumbnails": {
@@ -372,19 +377,29 @@ class ObservedYouTube(FakeYouTube):
                     "width": 1280, "height": 720}}]}
 
 
-def test_thumbnail_diagnostics_capture_order_identity_and_processing_without_waiting(tmp_path, brief):
+def test_thumbnail_waits_for_processing_and_uploads_approved_image(tmp_path, brief, monkeypatch):
     from autonomous_studio.storage.repository import digest
 
     studio, project = completed_project(tmp_path, brief)
-    client = ObservedYouTube()
+    client = ObservedYouTube(statuses=["processing", "processing", "succeeded"])
+    delays = []
+
+    def wait(seconds):
+        delays.append(seconds)
+        saved = studio.repo.load(project.id).youtube_uploads[-1]
+        assert saved.status == "thumbnail_pending" and saved.video_id == "private-video-1"
+        assert not client.thumbnails
+
+    monkeypatch.setattr("autonomous_studio.providers.youtube.sleep", wait)
     upload = YouTubePublisher(studio.repo, client).publish(project.id)
     assert upload.status == "uploaded"
-    assert client.calls == ["video_upload", "video_state", "thumbnail_set", "video_state"]
+    assert delays == [60, 60]
+    assert client.calls == ["video_upload", "video_state", "video_state", "video_state", "thumbnail_set"]
     records = diagnostic_records(studio.repo, project.id)
     assert [r["event"] for r in records] == [
         "publication_files_verified", "video_upload_started", "video_upload_returned",
-        "video_state_observed", "thumbnail_request_started", "thumbnail_request_returned",
-        "video_state_observed"]
+        "video_state_observed", "video_state_observed", "video_state_observed",
+        "thumbnail_request_started", "thumbnail_request_returned"]
     selected = records[0]
     assert selected["thumbnail_artifact_id"] == project.publication.thumbnail_artifact_id
     assert selected["thumbnail_artifact_sha256"] == selected["thumbnail_file_sha256"]
@@ -392,29 +407,41 @@ def test_thumbnail_diagnostics_capture_order_identity_and_processing_without_wai
     assert records[3]["items"][0]["processing"]["processingStatus"] == "processing"
     assert records[3]["items"][0]["has_custom_thumbnail"] is False
     assert records[3]["items"][0]["thumbnails"]["shortsAspectRatio"]["width"] == 720
-    assert records[5]["items"][0]["high"]["width"] == 1280
-    assert records[5]["visual_match_verified"] is False
+    assert records[5]["items"][0]["processing"]["processingStatus"] == "succeeded"
+    assert records[-1]["items"][0]["high"]["width"] == 1280
+    assert records[-1]["visual_match_verified"] is False
     assert "DO_NOT_LOG_THIS" not in json.dumps(records)
     assert all(r["upload_id"] == upload.id and r["timestamp_utc"] for r in records)
     YouTubePublisher(studio.repo, client).publish(project.id)
     assert len(client.uploads) == len(client.thumbnails) == 1
 
 
-def test_readback_failure_does_not_retry_or_fail_thumbnail_upload(tmp_path, brief):
+@pytest.mark.parametrize("still_processing", [True, False])
+def test_unconfirmed_processing_leaves_retryable_thumbnail(tmp_path, brief, monkeypatch, still_processing):
     studio, project = completed_project(tmp_path, brief)
-    client = ObservedYouTube()
+    client = ObservedYouTube(statuses=["processing"] * 3)
+    delays = []
+    monkeypatch.setattr("autonomous_studio.providers.youtube.sleep", delays.append)
 
     def broken(video_id):
         raise RuntimeError("DO_NOT_LOG_SECRET")
 
-    client.video_state = broken
+    if not still_processing:
+        monkeypatch.setattr(client, "video_state", broken)
     result = YouTubePublisher(studio.repo, client).publish(project.id)
-    assert result.status == "uploaded"
-    assert len(client.uploads) == len(client.thumbnails) == 1
+    assert result.status == "thumbnail_pending" and not result.thumbnail_set
+    assert result.video_id == "private-video-1"
+    assert ("still processing" in result.message) is still_processing
+    assert delays == [60, 60]
+    assert len(client.uploads) == 1 and not client.thumbnails
     records = diagnostic_records(studio.repo, project.id)
     failures = [r for r in records if r["event"] == "video_state_observation_failed"]
-    assert len(failures) == 2
+    assert len(failures) == (0 if still_processing else 3)
     assert "DO_NOT_LOG_SECRET" not in json.dumps(records)
+    client.statuses = iter(["succeeded"])
+    client.video_state = ObservedYouTube.video_state.__get__(client)
+    assert YouTubePublisher(studio.repo, client).publish(project.id).status == "uploaded"
+    assert len(client.uploads) == len(client.thumbnails) == 1
 
 
 def test_thumbnail_failure_logs_structured_error_and_retry_preserves_video(tmp_path, brief):

@@ -10,10 +10,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
 
-from autonomous_studio.domain.models import LongFormSpec, PublicationPackage, now
+from autonomous_studio.domain.models import LongFormSpec, PublicationPackage
 from autonomous_studio.providers.openai import output_text
 from autonomous_studio.storage.repository import write_json
-from autonomous_studio.workflow.publication import create_usage_report
+from autonomous_studio.workflow.publication import create_usage_report, recommended_video_tags
 
 
 class LongFormMetadataDraft(BaseModel):
@@ -103,6 +103,9 @@ async def _copy(repo, project, client) -> tuple[str, str, list[str]]:
         )
         if not script.strip():
             raise ValueError("long-form metadata requires the approved narration")
+        opening_beat = next(
+            (beat for chapter in spec.chapters for beat in chapter.visual_beats), None
+        )
         prompt = (
             "Write YouTube publication copy for this approved long-form documentary. "
             "Use only the approved narration and story promise. Make the title inviting and "
@@ -117,6 +120,10 @@ async def _copy(repo, project, client) -> tuple[str, str, list[str]]:
                 "topic": spec.brief.topic,
                 "viewer_promise": spec.narrative.viewer_promise,
                 "hook": spec.narrative.hook,
+                "planned_opening_thumbnail_headline": (
+                    opening_beat.thumbnail_headline or opening_beat.hook_headline
+                    if opening_beat else ""
+                ),
                 "conclusion": spec.narrative.conclusion,
                 "chapter_titles": [c.title for c in spec.chapters],
                 "approved_narration": script,
@@ -155,10 +162,15 @@ async def prepare_longform_clearance(studio, project, output: Path, *, rate_card
         raise ValueError("long-form clearance requires a long-form project")
     masters = project.current_artifacts("longform_master")
     selected_artifact = None
+    reviewed_metadata = None
     if project.publication:
         selected_artifact = next((
             a for a in project.current_artifacts("thumbnail_candidate")
             if a.id == project.publication.thumbnail_artifact_id
+        ), None)
+        reviewed_metadata = next((
+            a for a in project.current_artifacts("youtube_metadata")
+            if a.id == project.publication.metadata_artifact_id
         ), None)
     thumbnails = [selected_artifact] if selected_artifact else (
         project.current_artifacts("longform_selected_thumbnail")
@@ -168,7 +180,13 @@ async def prepare_longform_clearance(studio, project, output: Path, *, rate_card
         raise ValueError("approved master and selected thumbnail are required")
     repo.verify(project, masters[-1])
     selected = repo.verify(project, thumbnails[-1])
-    title, description, tags = await _copy(repo, project, studio.live_client)
+    if reviewed_metadata:
+        saved = json.loads(repo.verify(project, reviewed_metadata).read_text(encoding="utf-8"))
+        title, description, tags = saved["title"], saved["description"], saved["hashtags"]
+        video_tags = saved["upload"]["snippet"].get("tags", [])
+    else:
+        title, description, tags = await _copy(repo, project, studio.live_client)
+        video_tags = recommended_video_tags(project)
     title_path = output / "youtube-title.txt"
     title_path.write_text(title + "\n", encoding="utf-8")
     description_path = output / "youtube-description.txt"
@@ -191,14 +209,16 @@ async def prepare_longform_clearance(studio, project, output: Path, *, rate_card
         "upload": {
             "snippet": {
                 "title": title, "description": description,
-                "tags": [tag.removeprefix("#") for tag in tags],
+                "tags": video_tags,
                 "categoryId": str(project.creation_settings.get("youtube_category_id", "28")),
                 "defaultLanguage": project.spec.brief.voice.language,
+                "defaultAudioLanguage": project.spec.brief.voice.language,
             },
             "status": {
                 "privacyStatus": "private", "selfDeclaredMadeForKids": False,
                 "containsSyntheticMedia": True,
             },
+            "paidProductPlacementDetails": {"hasPaidProductPlacement": False},
         },
     })
     metadata_artifact = repo.artifact(project, metadata_path, "youtube_metadata", model="longform-publication-v1")
@@ -231,7 +251,7 @@ async def prepare_longform_clearance(studio, project, output: Path, *, rate_card
     project.artifacts.append(repo.artifact(project, rights_path, "rights_manifest"))
     usage, usage_data = create_usage_report(repo, project, output, rate_card=rate_card)
     project.publication = PublicationPackage(
-        title=title, description=description, hashtags=tags,
+        title=title, description=description, hashtags=tags, video_tags=video_tags,
         title_artifact_id=title_artifact.id,
         description_artifact_id=description_artifact.id,
         metadata_artifact_id=metadata_artifact.id,

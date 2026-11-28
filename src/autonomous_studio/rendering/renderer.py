@@ -10,6 +10,13 @@ from autonomous_studio.storage import Repository
 from autonomous_studio.storage.repository import digest, write_json
 
 
+def _render_gallery_still(project, shot, image_path):
+    from autonomous_studio.rendering.editorial import scene as editorial_scene
+
+    # Keep the designed shot copy while omitting the video's narration captions.
+    return editorial_scene(project, shot, 0.85, image_path, captions=())
+
+
 def _copy_gallery_image(source: Path, destination: Path):
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
@@ -153,18 +160,44 @@ class MockFrames:
 
 
 class LocalRenderer:
-    def __init__(self, repo: Repository, ffmpeg: FFmpeg | None = None):
+    def __init__(self, repo: Repository, ffmpeg: FFmpeg | None = None, *, caption_client=None):
         self.repo, self.ffmpeg = repo, ffmpeg or FFmpeg()
+        self.caption_client = caption_client
 
     async def render(self, project, output: Path):
         started = perf_counter()
         brief = project.spec.brief
         validate_timeline(project.spec.shots, brief.duration, brief.research)
         render_scene = scene
+        caption_qa = None
         if project.spec.presentation:
             from autonomous_studio.rendering.editorial import scene as editorial_scene
+            from autonomous_studio.rendering.short_captions import (
+                caption_font,
+                caption_progresses,
+                prepare_short_captions,
+            )
 
-            render_scene = editorial_scene
+            transcribe = None
+            if project.spec.closed_captions and project.pipeline == "live" and self.caption_client:
+                transcribe = self.caption_client(project).transcribe_words
+            captions, unavailable = await prepare_short_captions(project, self.repo, transcribe)
+            if project.spec.closed_captions:
+                all_cards = [card for group in captions.values() for card in group]
+                caption_qa = {
+                    "font": " ".join(caption_font().getname()),
+                    "groups": len(all_cards),
+                    "groups_with_word_highlighting": sum(
+                        bool(card.word_times) for card in all_cards
+                    ),
+                    "transcripts_unavailable": unavailable,
+                }
+
+            def render_scene(project, shot, progress, image_path, *, records=None):
+                return editorial_scene(
+                    project, shot, progress, image_path, records=records,
+                    captions=captions.get(shot.id, ()),
+                )
         image_paths = {}
         for shot in project.spec.shots:
             reference = shot.image_ref if shot.kind == "hero_image" else None
@@ -182,11 +215,10 @@ class LocalRenderer:
         stills = []
         if project.spec.presentation:
             # Validate every caption at its actual segment time before expensive mixing/encoding.
-            from autonomous_studio.rendering.editorial import caption_sample_progresses
             from autonomous_studio.rendering.object_motion import motion_sample_progresses
 
             for shot in project.spec.shots:
-                samples = set(caption_sample_progresses(project, shot))
+                samples = caption_progresses(shot, captions.get(shot.id, ()))
                 samples.update((0.05, 0.25, 0.5, 0.75, 0.95))
                 samples.update(motion_sample_progresses(shot, project))
                 for progress in sorted(samples):
@@ -194,11 +226,11 @@ class LocalRenderer:
                     render_scene(project, shot, progress, image_paths.get(shot.id), records=boxes)
                     layout.append({"shot_id": shot.id, "progress": progress, "text_boxes": boxes})
                 path = output / f"frame-{shot.id}.png"
-                render_scene(project, shot, 0.85, image_paths.get(shot.id)).save(path)
+                _render_gallery_still(project, shot, image_paths.get(shot.id)).save(path)
                 stills.append(path)
             from autonomous_studio.rendering.contrast import (
-                TEXT_CONTRAST_TARGET,
                 TEXT_CONTRAST_COMPARISON_DECIMALS,
+                TEXT_CONTRAST_TARGET,
                 text_contrast_passes,
             )
 
@@ -236,6 +268,8 @@ class LocalRenderer:
         qa["publishable"] = False
         qa["production_mode"] = brief.production_mode
         qa["closed_captions"] = project.spec.closed_captions
+        if caption_qa is not None:
+            qa["shorts_captions"] = caption_qa
         qa["story_scope"] = {
             "shot_count": len(project.spec.shots),
             "expected_rank_count": brief.expected_rank_count,
@@ -245,7 +279,9 @@ class LocalRenderer:
         if project.spec.presentation:
             qa["presentation"] = {"theme": "editorial", "layout_passed": True, "samples": layout}
             qa["presentation"]["text_contrast_target"] = TEXT_CONTRAST_TARGET
-            qa["presentation"]["text_contrast_comparison_decimals"] = TEXT_CONTRAST_COMPARISON_DECIMALS
+            qa["presentation"]["text_contrast_comparison_decimals"] = (
+                TEXT_CONTRAST_COMPARISON_DECIMALS
+            )
             qa["presentation"]["text_contrast_estimate_min"] = min(estimates) if estimates else None
             qa["presentation"]["contrast_sampling"] = (
                 "5th/95th-percentile grayscale estimate under each text group at sampled "

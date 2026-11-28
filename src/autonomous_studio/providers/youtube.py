@@ -8,7 +8,7 @@ import os
 import shutil
 from datetime import timezone
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 from uuid import uuid4
 
 from autonomous_studio.domain.models import State, YouTubeUpload, now
@@ -312,12 +312,12 @@ class YouTubePublisher:
             self._diagnostic(project_id, upload, "video_state_observed", phase=phase,
                              video_id=video_id, elapsed_seconds=round(perf_counter()-started, 3),
                              items=evidence)
+            return next((item for item in evidence if item["id"] == video_id), None)
         except Exception as exc:
             self._diagnostic(project_id, upload, "video_state_observation_failed", phase=phase,
                              video_id=video_id, error=self._diagnostic_error(exc))
 
     def _set_thumbnail_logged(self, project_id, upload, video_id, thumbnail):
-        self._video_observation(project_id, upload, video_id, "before_thumbnail")
         started = perf_counter()
         self._diagnostic(project_id, upload, "thumbnail_request_started", video_id=video_id,
                          file=thumbnail.name, sha256=digest(thumbnail), bytes=thumbnail.stat().st_size)
@@ -336,22 +336,53 @@ class YouTubePublisher:
                          response_kind=response.get("kind"), response_etag=response.get("etag"),
                          items=[self._thumbnail_urls(item) for item in items if isinstance(item, dict)],
                          visual_match_verified=False)
-        self._video_observation(project_id, upload, video_id, "after_thumbnail")
+
+    def _complete_thumbnail(self, project_id, upload, thumbnail):
+        for attempt in range(3):
+            if attempt:
+                sleep(60)
+            observation = self._video_observation(
+                project_id, upload, upload.video_id, "before_thumbnail"
+            )
+            status = (observation or {}).get("processing", {}).get("processingStatus")
+            if status == "succeeded":
+                try:
+                    self._set_thumbnail_logged(project_id, upload, upload.video_id, thumbnail)
+                except Exception as exc:
+                    error = self._diagnostic_error(exc)
+                    return self._finish(
+                        project_id, upload.id, status="uploaded_thumbnail_failed",
+                        message=f"YouTube thumbnail upload failed ({error['type']}).",
+                    )
+                return self._finish(
+                    project_id, upload.id, status="uploaded",
+                    message="The custom thumbnail was successfully uploaded.",
+                )
+            if status in {"failed", "terminated"}:
+                return self._finish(
+                    project_id, upload.id, status="uploaded_thumbnail_failed",
+                    message=f"YouTube reported video processing status '{status}'.",
+                )
+        message = (
+            "YouTube is still processing the video. The thumbnail is pending."
+            if status == "processing" else
+            "YouTube processing status could not be confirmed. The thumbnail is pending."
+        )
+        return self._finish(project_id, upload.id, status="thumbnail_pending", message=message)
 
     @staticmethod
     def _artifact(project, artifact_id):
         return next((item for item in project.artifacts if item.id == artifact_id), None)
 
     def _package(self, project):
+        from autonomous_studio.workflow.publication import publication_video
+
         if project.state != State.COMPLETED:
             raise ValueError("YouTube upload requires a completed project")
         if project.publication is None:
             raise ValueError("completed project has no cleared publication package")
-        current_video = project.current_artifacts("prototype")
-        if not current_video:
-            raise ValueError("completed project has no final video")
         expected = {
-            "video": current_video[-1],
+            "video": publication_video(project),
             "metadata": self._artifact(project, project.publication.metadata_artifact_id),
             "thumbnail": self._artifact(project, project.publication.thumbnail_artifact_id),
             "release": self._artifact(project, project.publication.release_status_artifact_id),
@@ -395,7 +426,7 @@ class YouTubePublisher:
                     continue
                 if upload.status == "uploaded":
                     return project, files, body, upload, "already_uploaded"
-                if upload.status == "uploaded_thumbnail_failed" and upload.video_id:
+                if upload.status in {"thumbnail_pending", "uploaded_thumbnail_failed"} and upload.video_id:
                     return project, files, body, upload, "thumbnail_only"
                 raise ValueError(
                     "a previous upload has an unresolved outcome; inspect YouTube Studio "
@@ -432,7 +463,7 @@ class YouTubePublisher:
             upload = next(item for item in project.youtube_uploads if item.id == upload_id)
             response = response or {}
             upload.status = status
-            upload.completed_at = now()
+            upload.completed_at = None if status == "thumbnail_pending" else now()
             upload.video_id = response.get("id") or upload.video_id
             upload.channel_id = response.get("snippet", {}).get("channelId") or upload.channel_id
             upload.thumbnail_set = status == "uploaded"
@@ -504,23 +535,7 @@ class YouTubePublisher:
                              video_id=upload.video_id)
             return upload
         if action == "thumbnail_only":
-            try:
-                self._set_thumbnail_logged(project_id, upload, upload.video_id, files["thumbnail"])
-            except Exception as exc:
-                return self._finish(
-                    project_id,
-                    upload.id,
-                    status="uploaded_thumbnail_failed",
-                    response={"id": upload.video_id},
-                    message=str(exc)[:500],
-                )
-            return self._finish(
-                project_id,
-                upload.id,
-                status="uploaded",
-                response={"id": upload.video_id},
-                message="Private upload and custom thumbnail confirmed.",
-            )
+            return self._complete_thumbnail(project_id, upload, files["thumbnail"])
         started = perf_counter()
         self._diagnostic(project_id, upload, "video_upload_started")
         try:
@@ -536,20 +551,8 @@ class YouTubePublisher:
                          channel_id=response.get("snippet", {}).get("channelId"))
         if not video_id:
             return self._ambiguous(project_id, upload.id, "YouTube returned no video ID")
-        try:
-            self._set_thumbnail_logged(project_id, upload, video_id, files["thumbnail"])
-        except Exception as exc:
-            return self._finish(
-                project_id,
-                upload.id,
-                status="uploaded_thumbnail_failed",
-                response=response,
-                message=str(exc)[:500],
-            )
-        return self._finish(
-            project_id,
-            upload.id,
-            status="uploaded",
-            response=response,
-            message="Private upload and custom thumbnail confirmed.",
+        upload = self._finish(
+            project_id, upload.id, status="thumbnail_pending", response=response,
+            message="Video uploaded. Waiting for YouTube processing.",
         )
+        return self._complete_thumbnail(project_id, upload, files["thumbnail"])

@@ -17,6 +17,7 @@ from pydantic import TypeAdapter
 from autonomous_studio.domain.motion import CameraMove, MotionPlan
 from autonomous_studio.rendering.contrast import local_backing
 from autonomous_studio.rendering.ffmpeg import FFmpeg
+from autonomous_studio.rendering.longform_captions import caption_filter
 from autonomous_studio.rendering.semantic_diagrams import Scene
 
 NAVY = (19, 29, 39)
@@ -211,23 +212,34 @@ def _animated_photo_label(frame, card, shot, action, now, xy):
     frame.paste(piece, (x, y), piece)
 
 
-def _opening_headline(frame: Image.Image, headline: str) -> Image.Image:
+def _opening_headline(
+    frame: Image.Image, headline: str, *, text_zone="upper_left", subject_safe=False
+) -> Image.Image:
     """A legible first-frame/thumbnail treatment; the image model draws no text."""
     width, height = frame.size
     scale = height / 540
     draw = ImageDraw.Draw(frame)
-    max_text = round(width * 0.63)
+    max_text = round(width * (0.45 if subject_safe else 0.63))
     for font_size in range(round(57 * scale), round(34 * scale) - 1, -max(1, round(scale))):
         font = _font("BarlowCondensed-Bold.ttf", font_size)
         lines = _wrapped(draw, headline, font, max_text)
-        if len(lines) <= 3:
+        if len(lines) <= (4 if subject_safe else 3):
             break
     else:
         raise ValueError("Opening headline does not fit the thumbnail treatment")
     x, y = round(width * 0.045), round(height * 0.21)
     line_height = round(font.size * 1.06)
-    plate_width = min(round(width * 0.73), max_text + round(42 * scale))
+    plate_width = min(
+        round(width * (0.53 if subject_safe else 0.73)), max_text + round(42 * scale)
+    )
     plate_height = line_height * len(lines) + round(43 * scale)
+    if subject_safe:
+        if text_zone.endswith("right"):
+            x = width - round(width * 0.045) - plate_width
+        y = (
+            (height - plate_height) // 2
+            if text_zone.startswith("middle") else round(height * 0.11)
+        )
     plate = Image.new("RGBA", (plate_width, plate_height), (0, 0, 0, 0))
     painter = ImageDraw.Draw(plate)
     painter.rounded_rectangle(
@@ -255,8 +267,19 @@ def render_motion_thumbnail(repo, project, plan: MotionPlan, output: Path) -> bo
     from autonomous_studio.providers.longform_media import _clean_thumbnail_source
 
     source = _clean_thumbnail_source(repo, project, first.asset_ref)
-    frame = _camera(source, shot, shot["start"] + 0.2, (1280, 720))
-    _opening_headline(frame, first.thumbnail_headline or first.hook_headline)
+    subject_safe = getattr(project, "creation_settings", {}).get(
+        "opening_composition_policy"
+    ) == "subject-safe-v1" or shot.get("headline_layout") == "subject_safe"
+    if subject_safe:
+        # Publication is a still composition, not a sampled zoomed camera move.
+        # Keep the approved source framing and the planner's reserved text side.
+        shot = {**shot, "zoom_start": 1.0, "zoom_end": 1.0,
+                "focus_start": (0.5, 0.5), "focus_end": (0.5, 0.5), "crop_bottom": 0}
+    frame = _camera(source, shot, shot["start"] + (0 if subject_safe else 0.2), (1280, 720))
+    _opening_headline(
+        frame, first.thumbnail_headline or first.hook_headline,
+        text_zone=shot.get("text_zone", "upper_left"), subject_safe=subject_safe,
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     frame.save(output, format="PNG")
     return True
@@ -272,7 +295,11 @@ def _photo(source, shot, now, size):
             shot["start"] + (shot["end"] - shot["start"]) * 0.57
         )
         if now < switch:
-            headline = _opening_headline(frame.copy(), shot["hook_headline"])
+            headline = _opening_headline(
+                frame.copy(), shot["hook_headline"],
+                text_zone=shot.get("text_zone", "upper_left"),
+                subject_safe=shot.get("headline_layout") == "subject_safe",
+            )
             opacity = min(1.0, max(0.0, (switch - now) / 0.45))
             frame = Image.blend(frame, headline, opacity)
             if shot.get("label") and _visible(shot, "show_label", now):
@@ -1125,7 +1152,9 @@ def render_motion_silent(
         if asset_ref and asset_ref not in sources:
             asset_path = repo.verify(project, project.longform_media[asset_ref])
             sources[asset_ref] = Image.open(asset_path).convert("RGB")
-    captions = _captions(captions_path) if captions_path else []
+    styled = captions_path is not None and captions_path.suffix.lower() == ".ass"
+    captions = _captions(captions_path) if captions_path and not styled else []
+    style_filter = ["-vf", caption_filter(captions_path)] if styled else []
     command = ffmpeg.command(
         [
             "-f",
@@ -1138,6 +1167,7 @@ def render_motion_silent(
             str(plan.fps),
             "-i",
             "pipe:0",
+            *style_filter,
             "-an",
             "-c:v",
             "libx264",

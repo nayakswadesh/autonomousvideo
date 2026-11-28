@@ -50,6 +50,11 @@ STOP_WORDS = {
     "why",
     "with",
 }
+TAG_STOP_WORDS = STOP_WORDS | {
+    "can", "could", "did", "do", "does", "explained", "its", "made", "make",
+    "should", "shorts", "video", "will", "would", "you", "your",
+}
+METADATA_FIELDS = r"title|description|thumbnail|tags"
 
 
 def _clean(value: str) -> str:
@@ -97,6 +102,56 @@ def hashtags(project) -> list[str]:
         if len(result) == 3:
             break
     return result
+
+
+def _tag_length(tags: list[str]) -> int:
+    # YouTube counts commas and implicit quotes around multiword tags.
+    return sum(len(tag) + (2 if " " in tag else 0) for tag in tags) + max(0, len(tags) - 1)
+
+
+def _clean_tags(values) -> list[str]:
+    tags = {}
+    for value in values:
+        tag = _clean(value).lstrip("#").strip()
+        if tag:
+            tags.setdefault(tag.casefold(), tag)
+    return list(tags.values())
+
+
+def recommended_video_tags(project) -> list[str]:
+    """Use topic phrases and named subjects from the approved story for video tags."""
+    spec = project.spec
+    if isinstance(spec, LongFormSpec):
+        script = " ".join(
+            block.text for chapter in spec.chapters for block in chapter.narration_blocks
+        )
+        hook = spec.narrative.hook or spec.narrative.central_question or spec.brief.viewer_promise
+    else:
+        script = spec.narration_script
+        hook = spec.hook or spec.brief.hook
+    spoken = _clean(script).casefold()
+    subjects = [
+        subject.title for subject in spec.brief.research.subjects
+        if subject.title.strip() and _clean(subject.title).casefold() in spoken
+    ]
+    phrases = []
+    for text in [*subjects, spec.brief.topic, hook]:
+        current = []
+        for token in [*re.findall(r"[^\W_]+(?:[-'’][^\W_]+)*|[^\w\s]", text), ""]:
+            if token.casefold() in TAG_STOP_WORDS or not any(c.isalpha() for c in token):
+                if 1 <= len(current) <= 6:
+                    phrases.append(" ".join(current))
+                current = []
+            else:
+                current.append(token)
+    phrases.sort(key=lambda value: " " not in value)
+    tags = []
+    for tag in _clean_tags(phrases):
+        if _tag_length([*tags, tag]) <= 500:
+            tags.append(tag)
+        if len(tags) == 8:
+            break
+    return tags
 
 
 def _description(project, music_source, selected) -> str:
@@ -184,7 +239,7 @@ def create_publication_package(repo, project, output, music_source, selected, *,
             "snippet": {
                 "title": candidates[0],
                 "description": description,
-                "tags": [tag.removeprefix("#") for tag in hashtags(project)],
+                "tags": recommended_video_tags(project),
                 "categoryId": category_id,
                 "defaultLanguage": project.spec.brief.voice.language,
                 "defaultAudioLanguage": project.spec.brief.voice.language,
@@ -197,7 +252,7 @@ def create_publication_package(repo, project, output, music_source, selected, *,
             "paidProductPlacementDetails": {"hasPaidProductPlacement": False},
         },
         "review_notes": [
-            "Confirm the recommended title and thumbnail before upload.",
+            "Confirm the recommended title, video tags and thumbnail before upload.",
             "Synthetic-media disclosure is enabled because the production uses generated media.",
         ],
     }
@@ -342,21 +397,21 @@ def recover_publication_package(studio, project_id, *, version, actor="local-ope
 
 
 def is_metadata_revision(message: str) -> bool:
-    return bool(re.search(r"(?im)^(title|description|thumbnail)\s*:", message.strip()))
+    return bool(re.search(rf"(?im)^({METADATA_FIELDS})[ \t]*:", message.strip()))
 
 
 def revise_publication_package(repo, project, output, message):
     """Apply explicit metadata fields without rerunning any creative provider."""
+    names = METADATA_FIELDS
     fields = {
         match.group(1).lower(): match.group(2).strip()
         for match in re.finditer(
-            r"(?ims)^(title|description|thumbnail)\s*:\s*(.*?)"
-            r"(?=^(?:title|description|thumbnail)\s*:|\Z)",
+            rf"(?ims)^({names})[ \t]*:[ \t]*(.*?)(?=^(?:{names})[ \t]*:|\Z)",
             message.strip(),
         )
     }
     if not fields:
-        raise ValueError("metadata feedback requires title:, description:, or thumbnail:")
+        raise ValueError("metadata feedback requires title:, description:, thumbnail:, or tags:")
     metadata = json.loads(
         repo.verify(project, _current(project, "youtube_metadata")).read_text(encoding="utf-8")
     )
@@ -371,11 +426,16 @@ def revise_publication_package(repo, project, output, message):
     metadata["title"] = title
     metadata["description"] = description
     metadata["hashtags"] = re.findall(r"(?<!\w)#[A-Za-z0-9_]+", description)
+    snippet = metadata["upload"]["snippet"]
+    if "tags" in fields:
+        tags = _clean_tags(fields["tags"].split(","))
+        if _tag_length(tags) > 500:
+            raise ValueError("YouTube video tags exceed the 500-character limit")
+        snippet["tags"] = tags
     metadata["upload"]["snippet"].update(
         {
             "title": title,
             "description": description,
-            "tags": [tag.removeprefix("#") for tag in metadata["hashtags"]],
         }
     )
     title_path = output / "youtube-title.txt"
@@ -417,6 +477,8 @@ def revise_publication_package(repo, project, output, message):
         project.publication.title = title
         project.publication.description = description
         project.publication.hashtags = metadata["hashtags"]
+        if "tags" in fields or project.publication.video_tags is not None:
+            project.publication.video_tags = snippet.get("tags", [])
         project.publication.title_artifact_id = title_artifact.id
         project.publication.description_artifact_id = description_artifact.id
         project.publication.metadata_artifact_id = metadata_artifact.id
@@ -695,6 +757,7 @@ def prepare_clearance(repo, project, output, *, rate_card=None):
         title=metadata_data["title"],
         description=metadata_data["description"],
         hashtags=metadata_data["hashtags"][:3],
+        video_tags=metadata_data["upload"]["snippet"].get("tags", []),
         title_artifact_id=title.id,
         description_artifact_id=description.id,
         metadata_artifact_id=metadata.id,
@@ -711,12 +774,17 @@ def prepare_clearance(repo, project, output, *, rate_card=None):
     project.publication.release_status_artifact_id = release.id
 
 
+def publication_video(project):
+    role = "longform_master" if isinstance(project.spec, LongFormSpec) else "prototype"
+    return _current(project, role)
+
+
 def export_cleared_package(repo, project, release_artifact):
     if project.publication is None:
         raise ValueError("publication package has not been prepared")
     indexed = {a.id: a for a in project.current_artifacts()}
     mapping = {
-        "final-video.mp4": _current(project, "prototype"),
+        "final-video.mp4": publication_video(project),
         "youtube-title.txt": indexed[project.publication.title_artifact_id],
         "youtube-description.txt": indexed[project.publication.description_artifact_id],
         "youtube-metadata.json": indexed[project.publication.metadata_artifact_id],

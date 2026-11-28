@@ -3,6 +3,7 @@
 import json
 import re
 import textwrap
+import unicodedata
 from collections import OrderedDict
 from copy import deepcopy
 from functools import lru_cache
@@ -25,6 +26,11 @@ from autonomous_studio.rendering.object_motion import (
     timeline_motion_supported,
 )
 from autonomous_studio.rendering.object_motion import reveal as object_reveal
+from autonomous_studio.rendering.short_captions import (
+    BOTTOM as CAPTION_BOTTOM,
+    TOP as CAPTION_TOP,
+    draw_caption,
+)
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 CAPTION_CHARS = 75
@@ -82,6 +88,49 @@ def text_box(draw, text, rect, size, color, *, display=False, minimum=None, reco
                             "lines": len(lines), "text_y": text_y})
         return
     raise ValueError(f"editorial text exceeds readable safe area: {text[:80]}")
+
+
+@lru_cache(maxsize=256)
+def _comparison_card_layout(labels, captions=False):
+    """Fit the whole comparison at one size before any card enters."""
+    maximum, minimum = 31, 20
+    top, stack_height, padding, gap = 400, 262, 12, 11
+    if captions:
+        stack_height = 228
+    measure = ImageDraw.Draw(Image.new("L", (1, 1)))
+    for size in range(maximum, minimum - 1, -1):
+        for width in (420, 428):
+            measured = []
+            try:
+                for label in labels:
+                    text_box(
+                        measure, label, (0, 0, width, stack_height), size, 255,
+                        minimum=size, records=measured,
+                    )
+            except ValueError:
+                continue
+            lines = max((item["lines"] for item in measured), default=1)
+            height = lines * round(size * 1.14) + 2 * padding
+            stack = len(labels) * height + (len(labels) - 1) * gap
+            if stack > stack_height:
+                continue
+            start = top + (stack_height - stack) // 2
+            left = (540 - width) // 2
+            boxes = []
+            for index in range(len(labels)):
+                y = start + index * (height + gap)
+                boxes.append((
+                    (42, y, 498, y + height),
+                    (left, y + padding, left + width, y + height - padding),
+                ))
+            return size, size, tuple(boxes)
+    # Keep the previous per-card fit available for older plans and unusual labels.
+    step = (220 if captions else 248) / len(labels)
+    boxes = []
+    for index in range(len(labels)):
+        y = 405 + index * step
+        boxes.append(((42, y, 498, y + step - 13), (60, y + 8, 480, y + step - 16)))
+    return maximum, minimum, tuple(boxes)
 
 
 @lru_cache(maxsize=512)
@@ -346,7 +395,7 @@ def _shot_heading_policy(project, shot, image_path):
     review = deepcopy(project)
     review.spec.brief.width, review.spec.brief.height = 540, 960
     for index in range(9):
-        scene(review, shot, index / 8, image_path=path, _heading_policy=policy)
+        scene(review, shot, index / 8, image_path=path, captions=(), _heading_policy=policy)
     policy.choose()
     _HEADING_POLICIES[key] = policy
     while len(_HEADING_POLICIES) > 128:
@@ -354,7 +403,40 @@ def _shot_heading_policy(project, shot, image_path):
     return policy
 
 
-def scene(project, shot, progress=0.65, image_path=None, *, records=None, _heading_policy=None):
+def _display_copy_key(value):
+    value = unicodedata.normalize("NFC", value).casefold().replace("’", "'")
+    # A spaced plus between words can read as “and”. Keep mathematical signs and units.
+    value = re.sub(r"(?<=[^\W\d_]{2})\s+\+\s+(?=[^\W\d_]{2})", " and ", value)
+    value = re.sub(r"(?<=[^\W\d_])\.$", "", value.strip())
+    return " ".join(value.split())
+
+
+def _reveal_copy(shot, chart_values):
+    if shot.kind == "big_metric":
+        return (shot.metric,)
+    if shot.kind == "metric_pair":
+        return shot.metrics
+    if shot.kind == "metric_set":
+        values = (
+            metric_card_value(label, value)
+            for label, value in zip(shot.labels, shot.display_values, strict=True)
+        )
+        return (*shot.labels, *values)
+    if shot.kind in {"comparison", "data_chart"}:
+        return (*shot.labels, *chart_values)
+    if shot.kind == "timeline":
+        return shot.labels
+    if shot.kind == "qualitative_comparison":
+        return shot.alternatives
+    if shot.kind == "study_design":
+        return shot.steps
+    if shot.kind == "map":
+        return (geography_for(shot).label,)
+    return ()
+
+
+def scene(project, shot, progress=0.65, image_path=None, *, records=None, captions=None,
+          _heading_policy=None):
     brief, presentation = project.spec.brief, project.spec.presentation
     look = next((s for s in presentation.shots if s.shot_id == shot.id), None)
     fg, accent = brief.visual_style.foreground, brief.visual_style.accent
@@ -370,11 +452,16 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
     layer = Image.new("RGBA", (540, 960))
     draw = ImageDraw.Draw(layer)
     background_small = background.resize((540, 960), Image.Resampling.BILINEAR)
+    reserve_captions = project.spec.closed_captions and shot.kind != "source_card"
 
     def text(value, rect, size=28, color=fg, display=False, minimum=None, opacity=1.0,
              center_single_line=False, center_block=False):
         if not value:
             return
+        # Supporting copy sits below the caption band; main objects stay above it.
+        if reserve_captions and 680 <= rect[1] < CAPTION_BOTTOM + 12:
+            shift = CAPTION_BOTTOM + 12 - rect[1]
+            rect = (rect[0], rect[1] + shift, rect[2], rect[3] + shift)
         glyphs = Image.new("RGBA", (540, 960))
         before = len(records) if records is not None else 0
         text_box(
@@ -478,19 +565,26 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
                 width=2,
             )
 
-    if project.spec.shots.index(shot) == 0 and presentation.series_label:
-        text(presentation.series_label.upper(), (42, 65, 498, 91), 18, accent)
-        draw.line((42, 112, 498, 112), fill=accent, width=1)
+    series = presentation.series_label if project.spec.shots.index(shot) == 0 else ""
     eyebrow = look.eyebrow if look else ""
     title = look.headline if look and look.headline is not None else shot.title
     subtitle = look.annotation if look and look.annotation is not None else shot.subtitle
+    chart_values = (
+        quantitative_display_values(brief, shot)
+        if shot.kind in {"comparison", "data_chart"}
+        else ()
+    )
 
-    # Avoid repeating the same message in stacked text boxes. Captions still carry every spoken
-    # word, while display copy is reserved for information the picture cannot convey alone.
-    def normalize(value):
-        return " ".join(re.sub(r"[^\w]+", " ", value.casefold()).split())
-
-    if normalize(subtitle) in {normalize(title), normalize(eyebrow)}:
+    # Resolve supporting copy for the whole shot so it cannot disappear at a timed reveal.
+    retained = {_display_copy_key(value) for value in (title, *_reveal_copy(shot, chart_values))}
+    series_key = _display_copy_key(series)
+    if series and series_key not in retained:
+        text(series.upper(), (42, 65, 498, 91), 18, accent)
+        draw.line((42, 112, 498, 112), fill=accent, width=1)
+        retained.add(series_key)
+    if _display_copy_key(eyebrow) in retained:
+        eyebrow = ""
+    if _display_copy_key(subtitle) in retained | {_display_copy_key(eyebrow)}:
         subtitle = ""
     text(eyebrow, (42, 144, 498, 191), 19, accent)
     if shot.kind in {"kinetic_title", "hero_image", "outro"}:
@@ -502,7 +596,7 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
             subtitle_box = (44, 499, 488, 589)
         except ValueError:
             text(title.upper(), (42, 210, 498, 560), 82, display=True, minimum=50)
-            subtitle_box = (44, 584, 488, 660)
+            subtitle_box = (44, 574, 488, 638) if reserve_captions else (44, 584, 488, 660)
         text(subtitle, subtitle_box, 27)
     elif shot.kind == "big_metric":
         text(title.upper(), (42, 205, 498, 326), 58, display=True, minimum=42)
@@ -548,7 +642,7 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
         text(subtitle, (42, 708, 498, 768), 24)
     elif shot.kind == "metric_set":
         text(title.upper(), (42, 205, 498, 365), 58, display=True, minimum=42)
-        step = 306 / len(shot.labels)
+        step = (250 if reserve_captions else 306) / len(shot.labels)
         for i, (label, value) in enumerate(zip(shot.labels, shot.display_values, strict=True)):
             top = round(379 + i * step)
             bottom = round(379 + (i + 1) * step - 7)
@@ -577,7 +671,7 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
         # a 17px gap before the metric. A 124px box rejected every two-line title.
         text(title.upper(), (42, 370, 498, 500), 82, display=True, minimum=55)
         text(shot.metric, (42, 517, 498, 637), 43, display=True, minimum=30)
-        text(subtitle, (42, 660, 498, 724), 25)
+        text(subtitle, (42, 716, 498, 780) if reserve_captions else (42, 660, 498, 724), 25)
     elif shot.kind == "map":
         text(title.upper(), (42, 205, 498, 385), 70, display=True)
         geography = geography_for(shot)
@@ -612,7 +706,8 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
                 draw.line((points[i], end), fill=accent, width=3)
             for x, y, radius in ((*points[0], 3), (*end, 5)):
                 draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=accent)
-        text(geography.label, (42, 646, 498, 679), 22, accent, opacity=visible)
+        text(geography.label, (42, 608, 498, 641) if reserve_captions else (42, 646, 498, 679),
+             22, accent, opacity=visible)
         text(subtitle, (42, 688, 498, 756), 26)
     elif shot.kind == "source_card":
         text(title.upper(), (42, 205, 498, 363), 61, display=True, minimum=45)
@@ -630,14 +725,14 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
     elif shot.kind in {"comparison", "data_chart"}:
         text(title.upper(), (42, 210, 498, 390), 67, display=True)
         values = shot.values
-        display_values = quantitative_display_values(brief, shot)
+        display_values = chart_values
         maximum = max(values) or 1
         # Comparison labels are editorial data, not disposable decoration. Give both the
         # subject and its displayed value enough width for two readable lines instead of
         # forcing the subject into the old 148px single-line box. The row calculation is
         # data-driven for every supported two-to-four-item comparison.
         if shot.kind == "comparison":
-            step = 252 / len(values)
+            step = (208 if reserve_captions else 252) / len(values)
             rows = []
             for i, value in enumerate(values):
                 y = 420 + i * step
@@ -659,10 +754,10 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
             # paraphrase immutable, approved shot data.
             rows = []
             for i, value in enumerate(values):
-                y = 415 + i * 132
+                y = (395 + i * 122) if reserve_captions else (415 + i * 132)
                 rows.append((value, shot.labels[i], display_values[i], y, y + 46, y + 106, y + 121))
         else:
-            step = min(95, 250 / len(values))
+            step = min(95, (208 if reserve_captions else 250) / len(values))
             rows = []
             for i, value in enumerate(values):
                 y = 428 + i * step
@@ -736,13 +831,15 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
         if shot.kind == "data_chart" and len(values) == 2 and shot.takeaway:
             text(
                 shot.takeaway + (" " + subtitle if subtitle else ""),
-                (42, 682, 498, 776),
+                (42, 716, 498, 810) if reserve_captions else (42, 682, 498, 776),
                 20,
                 minimum=17,
             )
         elif shot.takeaway:
-            text(shot.takeaway, (42, 692, 498, 730), 24, accent)
-            text(subtitle, (42, 736, 498, 772), 21)
+            text(shot.takeaway, (42, 716, 498, 754) if reserve_captions else
+                 (42, 692, 498, 730), 24, accent)
+            text(subtitle, (42, 766, 498, 802) if reserve_captions else
+                 (42, 736, 498, 772), 21)
         else:
             text(subtitle, (42, 712, 498, 768), 26)
     elif shot.kind == "timeline":
@@ -750,9 +847,10 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
         visibilities = [object_fraction(i, len(shot.labels)) for i in range(len(shot.labels))]
         line_fraction = max(0.0, (sum(visibilities) - 1) / max(1, len(shot.labels) - 1))
         if line_fraction > 0:
-            draw.line((57, 430, 57, 430 + 220 * line_fraction), fill=accent, width=2)
+            draw.line((57, 430, 57, 430 + (160 if reserve_captions else 220) * line_fraction),
+                      fill=accent, width=2)
         for i, label in enumerate(shot.labels):
-            y = 430 + i * 220 / max(1, len(shot.labels) - 1)
+            y = 430 + i * (160 if reserve_captions else 220) / max(1, len(shot.labels) - 1)
             visible = visibilities[i]
             if visible > 0:
                 radius = 6 + round(5 * (1 - visible))
@@ -764,26 +862,24 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
         text(subtitle, (42, 712, 498, 768), 26)
     elif shot.kind == "qualitative_comparison":
         text(title.upper(), (42, 210, 498, 362), 60, display=True)
-        step = 248 / len(shot.alternatives)
-        for i, alternative in enumerate(shot.alternatives):
-            y = 405 + i * step
+        size, minimum, boxes = _comparison_card_layout(tuple(shot.alternatives), reserve_captions)
+        for i, (alternative, (card_box, copy_box)) in enumerate(
+            zip(shot.alternatives, boxes, strict=True)
+        ):
             visible = object_fraction(i, len(shot.alternatives))
-            outlined_rect((42, y, 498, y + step - 13), visible)
+            outlined_rect(card_box, visible)
             text(
                 alternative,
-                # Use the card's available height for wrapped explanatory copy.
-                # The former 17/26px inset left only 40px in a three-card shot,
-                # so two readable lines could never fit even when the card could.
-                entered_rect((60, y + 8, 480, y + step - 16), visible),
-                31,
-                minimum=20,
+                entered_rect(copy_box, visible),
+                size,
+                minimum=minimum,
                 opacity=visible,
                 center_block=True,
             )
         text(shot.takeaway or subtitle, (42, 700, 498, 775), 25)
     elif shot.kind == "study_design":
         text(title.upper(), (42, 210, 498, 365), 60, display=True)
-        step = 260 / len(shot.steps)
+        step = (220 if reserve_captions else 260) / len(shot.steps)
         for i, item in enumerate(shot.steps):
             y = 409 + i * step
             visible = object_fraction(i, len(shot.steps))
@@ -802,7 +898,7 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
     else:
         raise ValueError(f"unsupported editorial primitive: {shot.kind}")
     # Captions are complete narration segments, timed to measured recordings (not fake word sync).
-    if project.spec.closed_captions and shot.kind != "source_card":
+    if captions is None and project.spec.closed_captions and shot.kind != "source_card":
         local = progress * shot.duration
         for index, voice in enumerate(sorted(shot.voice_segments, key=lambda v: v.offset)):
             prepared = next(
@@ -815,9 +911,12 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
             )
             duration = prepared.asset.duration if prepared else voice.estimated_duration
             if voice.offset <= local < voice.offset + duration:
-                draw.rounded_rectangle((32, 782, 508, 850), radius=10, fill=(14, 17, 19, 238))
+                draw.rounded_rectangle(
+                    (32, CAPTION_TOP, 508, CAPTION_BOTTOM),
+                    radius=10, fill=(14, 17, 19, 238),
+                )
                 caption = caption_at(voice.spoken_text, local - voice.offset, duration)
-                text(caption, (46, 793, 494, 840), 23, minimum=19)
+                text(caption, (46, CAPTION_TOP + 4, 494, CAPTION_BOTTOM - 3), 23, minimum=19)
     draw.line((42, 924, 498, 924), fill="#505656", width=2)
     draw.line(
         (42, 924, 42 + 456 * (shot.start + progress * shot.duration) / brief.duration, 924),
@@ -827,6 +926,8 @@ def scene(project, shot, progress=0.65, image_path=None, *, records=None, _headi
     # A brief restrained entrance affects the information layer only; artwork never flashes black.
     entry = min(1, max(0, progress * shot.duration / 0.18))
     layer.putalpha(layer.getchannel("A").point(lambda a: round(a * (0.25 + 0.75 * entry))))
+    if captions and project.spec.closed_captions and shot.kind != "source_card":
+        draw_caption(layer, captions, progress * shot.duration, records)
     if layer.size != canvas:
         layer = layer.resize(canvas, Image.Resampling.LANCZOS)
     return Image.alpha_composite(background.convert("RGBA"), layer).convert("RGB")

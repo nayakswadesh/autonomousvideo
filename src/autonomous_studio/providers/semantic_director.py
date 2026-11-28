@@ -10,8 +10,8 @@ from pydantic import TypeAdapter, ValidationError
 from autonomous_studio.domain.longform_policy import creative_attempts, tag_last_trace
 from autonomous_studio.domain.motion import MotionPlan
 from autonomous_studio.domain.semantic import SemanticDecision, SemanticDecisionBatch
-from autonomous_studio.providers.openai import ProviderValidationError, output_text
 from autonomous_studio.providers.focal_locator import locate_focal_feature
+from autonomous_studio.providers.openai import ProviderValidationError, output_text
 from autonomous_studio.rendering.semantic_assets import (
     default_catalog,
     detailed_subject_asset,
@@ -331,10 +331,12 @@ class OpenAIFamilyDirector:
                 "For juxtaposition and paired_contributions, both sides are valid; do not "
                 "place check or cross marks on them. "
                 "For signal_to_inference, depict the observed clue without fabricating "
-                "a numerical trace or an expected result. For focal_inset, set "
+                "a numerical trace or an expected result. For guided and focal_inset cutaways, set "
                 "base_asset_concept to 'illustrate:<concrete detailed subject>' unless a "
                 "detailed curated illustration is listed; a generic SVG icon is not "
-                "suitable for a zoomed inset. "
+                "suitable for showing internal parts. The guided base is the entire "
+                "subject with the relevant parts visible, not one of the small callout "
+                "icons. This base illustration is required even when every part has an icon. "
                 "Focal-inset coordinates are located after the base image is ready; "
                 "do not request a second part asset or guess crop coordinates. "
                 "For nested_scope, make the three nodes a factual inner-to-outer chain, "
@@ -436,12 +438,13 @@ class OpenAIFamilyDirector:
                         )
                         asset_choices.extend(illustration_choices)
                         scene = model.model_validate(payload)
-                    if treatment == "focal_inset" and not detailed_subject_asset(
-                        scene.base_asset_concept
+                    if (
+                        family == "cutaway" and treatment in {"guided", "focal_inset"}
+                        and not detailed_subject_asset(scene.base_asset_concept)
                     ):
                         raise ValueError(
-                            "focal inset needs a receipted detailed subject illustration; "
-                            "an icon cannot be magnified as physical detail"
+                            f"{treatment} cutaway needs a receipted detailed subject illustration; "
+                            "a generic symbol cannot replace the main subject"
                         )
                     if (family, treatment) == ("cutaway", "focal_inset"):
                         blueprint = beat.get("screen_blueprint") or {}

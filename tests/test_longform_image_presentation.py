@@ -243,7 +243,7 @@ def test_rebuilt_thumbnail_uses_verified_clean_art_from_reused_media_version(tmp
         render_motion_thumbnail(repo, project, SimpleNamespace(shots=[shot]), output)
 
 
-def test_acquisition_preserves_clean_art_and_video_caption_separately(tmp_path, monkeypatch):
+def test_acquisition_keeps_video_art_clean_for_timed_reveals(tmp_path, monkeypatch):
     repo = Repository(tmp_path)
     monkeypatch.setattr(repo, "save", lambda *_args, **_kwargs: None)
     beat = SimpleNamespace(id="beat-1", overlay_text=["Revealed later"])
@@ -275,8 +275,10 @@ def test_acquisition_preserves_clean_art_and_video_caption_separately(tmp_path, 
     clean = next(a for a in project.artifacts if a.role == "longform_visual_clean")
     with Image.open(repo.verify(project, clean)) as source:
         assert source.getpixel((100, 900)) == (232, 232, 232)
+        clean_pixels = source.tobytes()
     with Image.open(repo.verify(project, project.longform_media["image-1"])) as video_ready:
-        assert video_ready.getpixel((100, 900)) != (232, 232, 232)
+        assert video_ready.getpixel((100, 900)) == (232, 232, 232)
+        assert video_ready.tobytes() == clean_pixels
 
 
 @pytest.mark.parametrize(

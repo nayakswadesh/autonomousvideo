@@ -334,6 +334,7 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
         if package is None:
             raise ValueError("publication review requires a prepared package")
         indexed = {a.id: a for a in project.artifacts}
+        show_tags = package.video_tags is not None
         return ReviewMessage(
             project_id=project.id,
             approval_id=approval.id,
@@ -344,6 +345,11 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
                 + package.title
                 + "\n\nYouTube description:\n"
                 + package.description
+                + (
+                    "\nRecommended YouTube video tags:\n"
+                    + (", ".join(package.video_tags) or "None") + "\n"
+                    if show_tags else ""
+                )
                 + "\nUsage: "
                 + package.usage_summary
                 + (
@@ -353,7 +359,8 @@ def review_message(project: VideoProject, approval: Approval) -> ReviewMessage:
                     if isinstance(project.spec, LongFormSpec) else ""
                 )
                 + "\n\nApprove only after checking the title, description, thumbnail, "
-                "facts, pronunciation and rights notes. Approval creates the root upload package."
+                + ("video tags, " if show_tags else "")
+                + "facts, pronunciation and rights notes. Approval creates the root upload package."
                 + (
                     " It does not upload the video."
                     if isinstance(project.spec, LongFormSpec) else ""

@@ -19,7 +19,7 @@ class Presentation:
     graphics: str = "approved visibility; present, absent or mixed"
     item_counts: tuple[int, ...] = ()
     copy_policy: str = "Existing scene slots; measured wrapping; no shortening or dropped reveals"
-    caption_policy: str = "Executable preflight; reserve production two-line panel when enabled"
+    caption_policy: str = "Executable preflight; reserve the lower caption area when enabled"
 
 
 REGISTRY = {
@@ -68,7 +68,7 @@ def validate_presentation(scene, variant, *, size=(1920, 1080), captions=False):
             records = []
             render_presentation(scene, now, variant, size=size, records=records)
             boxes = [b for r in records for b in r["bounds"]]
-            bottom = 442 if captions else 520  # production two-line panel starts at 442
+            bottom = 442 if captions else 520  # Keep clearance for saved caption layouts.
             if any(b[0] < 20 or b[1] < 20 or b[2] > 940 or b[3] > bottom for b in boxes):
                 raise ValueError("Text enters subtitle or frame-safe area")
             for i, a in enumerate(boxes):

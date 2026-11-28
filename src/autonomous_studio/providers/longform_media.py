@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
+from autonomous_studio.domain.media_policy import authentic_media_enabled, enforce_media_policy
 from autonomous_studio.domain.models import Provenance, now
 from autonomous_studio.providers.archival import _compatible_license
 from autonomous_studio.providers.http import RemoteError
@@ -94,20 +95,6 @@ def _editorial_card(project, asset, output: Path):
         text_box(draw, beat.purpose, (100, 270, 1750, 840), 76, "#f4f1e9")
         draw.text((100, 940), "EDITORIAL IMAGE PLACEHOLDER", font=face(32, True), fill="#d6b178")
     image.save(output, format="PNG", optimize=True)
-
-
-def _overlay_caption(project, asset, output: Path):
-    """Put only the approved visual's leading phrase on a photo or illustration."""
-    beat = _asset_beat(project, asset)
-    if not beat.overlay_text:
-        return
-    with Image.open(output) as source:
-        picture = source.convert("RGBA")
-    veil = Image.new("RGBA", picture.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(veil)
-    draw.rounded_rectangle((70, 824, 1850, 1022), 25, fill=(12, 20, 30, 208))
-    text_box(draw, beat.overlay_text[0], (115, 849, 1795, 987), 63, "#ffffff", display=True)
-    Image.alpha_composite(picture, veil).convert("RGB").save(output, format="PNG", optimize=True)
 
 
 def _clean_thumbnail_source(repo, project, asset_ref: str) -> Image.Image:
@@ -470,6 +457,10 @@ async def _openai_image(studio, project, asset, output: Path):
 async def acquire_longform_media(studio, project):
     if not project.longform_visual_plan or not project.longform_visual_policy:
         raise ValueError("approved long-form visual plan required")
+    enforce_media_policy(
+        authentic_media_enabled(project), project.longform_visual_plan.assets,
+        [beat for chapter in project.spec.chapters for beat in chapter.visual_beats],
+    )
     approved = any(
         approval.gate == "visual_plan"
         and approval.version == project.version
@@ -498,14 +489,10 @@ async def acquire_longform_media(studio, project):
             original_path, original_size = await _commons_image(studio, asset, path)
             clean_path = output / f"{asset.id}.clean.png"
             shutil.copyfile(path, clean_path)
-            if not project.creation_settings.get("fresh_media_epoch"):
-                _overlay_caption(project, asset, path)
         else:
             await _openai_image(studio, project, asset, path)
             clean_path = output / f"{asset.id}.clean.png"
             shutil.copyfile(path, clean_path)
-            if not project.creation_settings.get("fresh_media_epoch"):
-                _overlay_caption(project, asset, path)
         artifact = studio.repo.artifact(
             project,
             path,

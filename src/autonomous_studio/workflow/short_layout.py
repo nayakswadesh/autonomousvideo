@@ -7,7 +7,8 @@ later asset check still validates the actual art-directed display copy.
 """
 
 from autonomous_studio.domain.models import Presentation, ShotLook, VideoProject, VideoSpec
-from autonomous_studio.rendering.editorial import caption_sample_progresses, scene
+from autonomous_studio.rendering.editorial import scene
+from autonomous_studio.rendering.short_captions import caption_progresses, estimated_caption_cards
 
 
 def validate_story_production_layout(spec: VideoSpec) -> None:
@@ -33,10 +34,11 @@ def validate_story_production_layout(spec: VideoSpec) -> None:
     preview = VideoProject(id="000000000000", spec=provisional, pipeline="live")
     for shot in preview.spec.shots:
         samples = {0.05, 0.25, 0.5, 0.75, 0.95}
-        samples.update(caption_sample_progresses(preview, shot))
+        captions = estimated_caption_cards(preview, shot)
+        samples.update(caption_progresses(shot, captions))
         for progress in sorted(samples):
             try:
-                scene(preview, shot, progress)
+                scene(preview, shot, progress, captions=captions)
             except ValueError as exc:
                 raise ValueError(
                     f"{shot.id} production layout at {progress:.2f}: {exc}"

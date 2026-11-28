@@ -126,7 +126,7 @@ class Studio:
         self.music = music or MockAudio(self.repo)
         self.sfx = sfx or MockAudio(self.repo)
         self.ambience = MockAudio(self.repo)
-        self.renderer = renderer or LocalRenderer(self.repo)
+        self.renderer = renderer or LocalRenderer(self.repo, caption_client=self._short_caption_client)
         self.hitl = hitl or LocalHITL()
         self.settings = settings
         self.live_http = live_http
@@ -141,6 +141,16 @@ class Studio:
         self.longform_semantic_director = longform_semantic_director or MockSemanticDirector()
         self.authentic_media_discovery = authentic_media_discovery
         self.longform_renderer = longform_renderer or LongFormRenderer(self.repo)
+
+    def _short_caption_client(self, project):
+        from autonomous_studio.config import Settings
+        from autonomous_studio.providers.openai import OpenAIClient
+
+        return OpenAIClient(
+            self.settings or Settings.environment(),
+            self.repo.project_dir(project.id) / "provider-cache",
+            self.live_http,
+        )
 
     @staticmethod
     def _initialize_whole_story_policy(project):
@@ -230,6 +240,7 @@ class Studio:
         provider = (creation_settings or {}).get("tts_provider", settings.tts_provider)
         if provider not in {"gemini", "openai"}:
             raise ValueError("TTS provider must be gemini or openai")
+        creation_settings = settings.shared_creation_settings(creation_settings)
         brief = Brief(
             title=topic[:160],
             topic=topic,
@@ -245,7 +256,10 @@ class Studio:
             research=ResearchBrief(),
             voice=VoiceSpec(
                 provider=provider,
-                voice_id=settings.longform_tts_voice if provider == "gemini" else settings.voice,
+                voice_id=(
+                    creation_settings["gemini_tts_voice"]
+                    if provider == "gemini" else settings.voice
+                ),
             ),
         )
         policy = settings.asset_policy() if settings.auto_assets else None
@@ -302,9 +316,10 @@ class Studio:
         ).get("longform_tts_provider", settings.tts_provider)
         if longform_provider not in {"gemini", "openai"}:
             raise ValueError("long-form TTS provider must be gemini or openai")
-        longform_voice = (creation_settings or {}).get(
-            "longform_tts_voice",
-            settings.longform_tts_voice if longform_provider == "gemini" else settings.voice,
+        creation_settings = settings.shared_creation_settings(creation_settings)
+        longform_voice = (
+            creation_settings["gemini_tts_voice"]
+            if longform_provider == "gemini" else settings.voice
         )
         brief = LongFormBrief(
             title=topic[:160],
@@ -668,6 +683,11 @@ class Studio:
             closed_captions = not isinstance(brief, LongFormBrief)
         if isinstance(brief, LongFormBrief) and auto_assets is not None:
             raise ValueError("long-form automatic assets begin in LF v0.3")
+        from autonomous_studio.config import Settings
+
+        creation_settings = (self.settings or Settings.environment()).shared_creation_settings(
+            creation_settings
+        )
         creation_settings = {
             "format": brief.format,
             "format_profile": (
@@ -677,6 +697,8 @@ class Studio:
             ),
             **(creation_settings or {}),
         }
+        if isinstance(brief, LongFormBrief):
+            creation_settings.setdefault("opening_composition_policy", "subject-safe-v1")
         if isinstance(brief, LongFormBrief) and pipeline == "live":
             from autonomous_studio.domain.presentation import PRESENTATION_POLICY
 
@@ -2758,7 +2780,7 @@ class Studio:
                 if not is_metadata_revision(message):
                     raise ValueError(
                         "long-form publication feedback needs title:, description:, "
-                        "or thumbnail:; creative changes require a new film revision"
+                        "thumbnail:, or tags:; creative changes require a new film revision"
                     )
             project.feedback.append(
                 Feedback(
@@ -3309,6 +3331,7 @@ class Studio:
                 from autonomous_studio.rendering.longform import narration_windows
                 from autonomous_studio.workflow.motion_planning import plan_motion_chapter
                 from autonomous_studio.workflow.semantic_integration import (
+                    MEDIA_SHOT_KINDS,
                     semantic_input_hash,
                     validate_decision_inputs,
                 )
@@ -3319,9 +3342,10 @@ class Studio:
 
                 adapter = TypeAdapter(Scene)
                 revised = {}
+                revised_hashes = {}
                 for chapter in project.spec.chapters:
                     batch = project.longform_semantic_decisions.get(chapter.id)
-                    if batch is None or batch.schema_version != 2:
+                    if batch is None or (batch.schema_version != 2 and batch.decisions):
                         raise ValueError(
                             f"{chapter.id} has no approved v2 semantic decisions to reuse"
                         )
@@ -3355,7 +3379,18 @@ class Studio:
                         fps=project.spec.brief.fps,
                         family_first=True,
                     )
-                    key = semantic_input_hash(project, chapter, base, schema_version=2)
+                    # Image-only production chapters can legitimately have an empty
+                    # v1 batch. Verify its original inputs before upgrading metadata;
+                    # no scene content or model response needs to be regenerated.
+                    if batch.schema_version == 1:
+                        if any(shot.kind not in MEDIA_SHOT_KINDS for shot in base.shots):
+                            raise ValueError(
+                                f"{chapter.id} needs saved v2 decisions for its designed scenes"
+                            )
+                        updated.schema_version = 2
+                    key = semantic_input_hash(
+                        project, chapter, base, schema_version=batch.schema_version
+                    )
                     if project.longform_semantic_hashes.get(chapter.id) != key:
                         raise ValueError(
                             f"{chapter.id} saved semantic inputs changed; no-call replay "
@@ -3365,7 +3400,11 @@ class Studio:
                         project.model_dump(mode="json"), chapter.id, updated, base
                     )
                     revised[chapter.id] = updated
+                    revised_hashes[chapter.id] = semantic_input_hash(
+                        project, chapter, base, schema_version=updated.schema_version
+                    )
                 project.longform_semantic_decisions = revised
+                project.longform_semantic_hashes.update(revised_hashes)
             if semantic_decisions is not None:
                 from autonomous_studio.domain.semantic import SemanticDecisionBatch
                 from autonomous_studio.rendering.longform import narration_windows

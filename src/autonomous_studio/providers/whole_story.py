@@ -57,6 +57,45 @@ FACTUAL_SAFEGUARDS = (
     "obligation; an omission that makes an assertion materially misleading is different."
 )
 
+AUDIENCE_ORIENTATION = (
+    "When narrowing a broad topic to a specific example, establish what the example is "
+    "and why we are following it before relying on its particulars. Keep example-specific "
+    "facts distinct from general explanations. Introduce unfamiliar names and technical "
+    "terms through their role in the story, using ordinary language first when helpful. "
+    "Give only the context needed for the next development; omit names that do not earn "
+    "their cognitive cost. Do not force definitions for familiar words or a glossary-like "
+    "introduction. Make important connections explicit: how a new entity relates to the "
+    "subject, why an observation matters, and how an explanation follows from what the "
+    "viewer already knows. Briefly orient changes of time, place, scale or viewpoint when "
+    "the connection would otherwise be unclear. Let the chosen narrative progression "
+    "carry the story; retain distinctions, caveats and repetition when they resolve a "
+    "likely misunderstanding or advance the story, rather than repeatedly correcting an "
+    "unestablished misconception. Research remains material to choose from, not a "
+    "compulsory inventory of claims or terminology."
+)
+
+OPENING_PROMISE = (
+    "Make the audience promise concrete and newcomer-readable, earned by the story's "
+    "development and resolution. The opening and its immediate development should make "
+    "clear what experience or understanding the viewer can expect. Avoid an unexplained "
+    "proper name or technical term as the primary hook unless that name matters to the "
+    "audience's question. Express one honest promise that a later title and single "
+    "thumbnail headline can share without requiring identical words. Use the existing "
+    "promise and opening fields; do not add a separate opening package or prescribe a "
+    "question, transformation or other opening formula for every topic."
+)
+
+BLOCK_DELIVERY = (
+    "Write delivery_direction for every narration block in this same complete-story "
+    "response, considering its place in the whole story. Keep notes selective, concrete "
+    "and brief: identify a meaningful phrase to emphasize, a contrast to distinguish, "
+    "a phrase to let settle, or a gentle energy change when useful. Ordinary connective "
+    "blocks can use simple neutral direction; do not demand an elaborate performance "
+    "for every sentence. Keep a consistent narrator identity across blocks. Put all "
+    "performance notes in delivery_direction metadata, never in text or opening_sentence; "
+    "those fields contain only the words to be spoken."
+)
+
 
 class DirectionSection(Model):
     title: str = Field(min_length=1, max_length=120)
@@ -245,6 +284,10 @@ async def develop_direction(director, brief, plan, feedback):
         "not satisfy this requirement. "
         "Preserve whether engagement is enabled. Do not include production directions in these "
         "spoken lines. Return factual boundaries only where they materially affect this story. "
+        + OPENING_PROMISE
+        + "\n"
+        + AUDIENCE_ORIENTATION
+        + "\n"
         + FACTUAL_SAFEGUARDS
         + "\n"
         + json.dumps(
@@ -436,6 +479,12 @@ async def write_whole_story(director, spec, feedback):
         "Resolve the story before the enabled closing actions, using the approved closing "
         "lines once in their given order. Do not add recap filler or pad to reach a duration. "
         "The target guides scope; the ceiling remains a production limit. "
+        + OPENING_PROMISE
+        + "\n"
+        + AUDIENCE_ORIENTATION
+        + "\n"
+        + BLOCK_DELIVERY
+        + "\n"
         + FACTUAL_SAFEGUARDS
         + "\n"
         + json.dumps(

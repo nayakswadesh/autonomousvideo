@@ -44,6 +44,9 @@ class Settings(Model):
     longform_tts_provider: str = "gemini"
     longform_tts_model: str = "gemini-3.8-flash-tts"
     longform_tts_voice: str = "Aoede"
+    gemini_tts_voice: str | None = None
+    gemini_tts_voice_source: str | None = None
+    authentic_media_enabled: bool = True
     max_output_tokens: int = Field(default=20000, ge=1000, le=20000)
     longform_script_max_output_tokens: int = Field(default=20000, ge=1000, le=20000)
     auto_assets: bool = True
@@ -80,6 +83,13 @@ class Settings(Model):
             longform_tts_provider=os.getenv("STUDIO_LONGFORM_TTS_PROVIDER", "gemini"),
             longform_tts_model=os.getenv("STUDIO_LONGFORM_TTS_MODEL", "gemini-3.8-flash-tts"),
             longform_tts_voice=os.getenv("STUDIO_LONGFORM_TTS_VOICE", "Aoede"),
+            gemini_tts_voice=os.getenv("STUDIO_GEMINI_TTS_VOICE"),
+            gemini_tts_voice_source=(
+                "environment_default" if os.getenv("STUDIO_GEMINI_TTS_VOICE") is not None
+                else "legacy_environment_default" if "STUDIO_LONGFORM_TTS_VOICE" in os.environ
+                else "built_in_default"
+            ),
+            authentic_media_enabled=os.getenv("STUDIO_AUTHENTIC_MEDIA_ENABLED", "true"),
             max_output_tokens=int(os.getenv("STUDIO_MAX_OUTPUT_TOKENS", "20000")),
             longform_script_max_output_tokens=int(
                 os.getenv("STUDIO_LONGFORM_SCRIPT_MAX_OUTPUT_TOKENS", "20000")
@@ -93,6 +103,38 @@ class Settings(Model):
             youtube_category_id=os.getenv("STUDIO_YOUTUBE_CATEGORY_ID", "28"),
             rate_card=os.getenv("STUDIO_RATE_CARD"),
         )
+
+    def shared_creation_settings(self, overrides=None):
+        """Resolve and validate future-project preferences without touching saved projects."""
+        from autonomous_studio.providers.gemini_voices import normalize_gemini_voice
+
+        source = self.gemini_tts_voice_source
+        if source is None:
+            source = "built_in_default"
+            if self.gemini_tts_voice is not None:
+                source = "environment_default"
+            elif "longform_tts_voice" in self.model_fields_set:
+                source = "legacy_environment_default"
+        current = {
+            "authentic_media_enabled": self.authentic_media_enabled,
+            "authentic_media_source": "environment_default",
+            "gemini_tts_voice": (
+                self.gemini_tts_voice
+                if self.gemini_tts_voice is not None else self.longform_tts_voice
+            ),
+            "gemini_tts_voice_source": source,
+            **(overrides or {}),
+        }
+        # Carry forward the legacy per-creation override for Gemini only.
+        if "longform_tts_voice" in (overrides or {}) and "gemini_tts_voice" not in overrides:
+            current["gemini_tts_voice"] = overrides["longform_tts_voice"]
+            current["gemini_tts_voice_source"] = "legacy_creation_setting"
+        current["gemini_tts_voice"] = normalize_gemini_voice(
+            current["gemini_tts_voice"], self.longform_tts_model
+        )
+        if not isinstance(current["authentic_media_enabled"], bool):
+            raise ValueError("authentic_media_enabled must be a boolean")
+        return current
 
     def require_key(self):
         if not self.api_key or not self.api_key.get_secret_value().strip():

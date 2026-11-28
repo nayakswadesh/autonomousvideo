@@ -12,6 +12,11 @@ from uuid import uuid4
 from PIL import Image, ImageDraw, ImageOps
 
 from autonomous_studio.domain.longform_feedback import relevant_longform_feedback
+from autonomous_studio.domain.media_policy import (
+    MediaPolicyError,
+    authentic_media_enabled,
+    enforce_media_policy,
+)
 from autonomous_studio.domain.models import Approval, LongFormSpec, State, now
 from autonomous_studio.providers.http import RemoteError
 from autonomous_studio.providers.longform_visuals import (
@@ -43,6 +48,7 @@ async def refresh_curated_visual_plan(studio, project, selections: dict[str, str
     draft = LongFormVisualPlanDraft.model_validate_json(
         studio.repo.verify(project, drafts[-1]).read_text(encoding="utf-8")
     )
+    enforce_media_policy(authentic_media_enabled(project), draft.assets, draft.beats)
     authentic = {
         request.id: request
         for request in draft.assets
@@ -179,6 +185,9 @@ async def repair_unacquired_authentic_source(
         raise ValueError("approved visual plan required for source repair")
     if not project.longform_visual_plan:
         raise ValueError("visual plan is missing")
+    enforce_media_policy(
+        authentic_media_enabled(project), project.longform_visual_plan.assets
+    )
     prior = next(
         (
             asset
@@ -453,6 +462,7 @@ def render_contact_sheets(project, output: Path, repo) -> list[Path]:
 
 
 async def _save_authentic_previews(studio, project, output):
+    enforce_media_policy(authentic_media_enabled(project), project.longform_visual_plan.assets)
     if project.pipeline != "live" or studio.live_client is None:
         return
     for asset in project.longform_visual_plan.assets:
@@ -644,6 +654,7 @@ async def prepare_longform_visual_plan(studio, project, output):
             if project.pipeline == "live" and studio.live_client
             else MockAuthenticMediaDiscovery()
         )
+    media_options = {} if authentic_media_enabled(project) else {"authentic_media_enabled": False}
     feedback = relevant_longform_feedback(project)
     replay_artifact = project.creation_settings.get("visual_plan_replay_artifact")
     replay_records = None
@@ -676,6 +687,8 @@ async def prepare_longform_visual_plan(studio, project, output):
                 and hasattr(planner, "_repair_spoken_beats")
                 else None
             )
+            if cached is not None:
+                enforce_media_policy(authentic_media_enabled(project), cached.assets, cached.beats)
             if replay_records is not None:
                 if not hasattr(planner, "client"):
                     raise ValueError("saved visual replay requires the original live planner")
@@ -691,7 +704,7 @@ async def prepare_longform_visual_plan(studio, project, output):
                 planner.client = replay_client
                 try:
                     draft = await planner.plan(
-                        project.spec, project.longform_visual_policy, feedback
+                        project.spec, project.longform_visual_policy, feedback, **media_options
                     )
                     replay_client.assert_complete()
                 finally:
@@ -708,8 +721,10 @@ async def prepare_longform_visual_plan(studio, project, output):
                         project.spec,
                         project.longform_visual_policy,
                         feedback + ([failure] if failure else []),
+                        **media_options,
                     )
                 )
+            enforce_media_policy(authentic_media_enabled(project), draft.assets, draft.beats)
             validate_visual_choice_rationales(draft)
             if isinstance(discovery, WikimediaCommonsDiscovery):
                 discovery.set_visual_context(draft)
@@ -819,6 +834,8 @@ async def prepare_longform_visual_plan(studio, project, output):
                 )
             raise
         except ValueError as exc:
+            if isinstance(exc, MediaPolicyError):
+                raise
             failure = str(exc)[:1200]
             studio.record_trace(
                 project,

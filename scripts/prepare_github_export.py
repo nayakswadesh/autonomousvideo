@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 ROOT_FILES = ("README.md", "AGENTS.md", ".gitignore", ".env.example",
-              "pyproject.toml", "requirements-lock.txt")
+              "pyproject.toml", "requirements-lock.txt", "bootstrap.py")
 SOURCE_DIRS = ("src", "docs", "examples", "scripts", "tools", "tests")
 SECRET_PATTERNS = {
     "OpenAI-like key": re.compile(rb"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,}"),
@@ -79,8 +79,9 @@ def main():
     target = args.destination.resolve()
     if target == root or not (target / ".git").is_dir():
         raise ValueError("Destination must be a separate existing Git checkout")
-    if not target.is_relative_to(root / "projects" / "runtime"):
-        raise ValueError("Publishing checkout must be under projects/runtime")
+    if not any(target.is_relative_to(folder) for folder in
+               (root / "projects" / "runtime", root / "output")):
+        raise ValueError("Publishing checkout must be under projects/runtime or output")
     shutil.copy2(root / ".gitignore", target / ".gitignore")
     source = list(candidates(root))
     names = [p.relative_to(root).as_posix() for p in source]

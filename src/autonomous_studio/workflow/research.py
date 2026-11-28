@@ -8,7 +8,6 @@ from pathlib import Path
 from autonomous_studio.domain.models import State
 from autonomous_studio.providers.openai import (
     OpenAIResearch,
-    canonical_url,
     observed_urls,
     output_text,
 )
@@ -54,8 +53,6 @@ def recover_research(
         if not urls:
             raise ValueError("cached evidence has no tool-observed source URLs")
         research, repair = OpenAIResearch.validate_structured(structured_raw, urls)
-        if any(canonical_url(source.url) not in urls for source in research.sources):
-            raise ValueError("Research cited a URL not observed in web tool results")
 
         output = repo.attempt_dir(project, "research-recovery")
         for name, raw, source in (

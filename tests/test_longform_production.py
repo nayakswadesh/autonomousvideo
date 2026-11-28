@@ -190,7 +190,9 @@ def test_chapter_render_captions_on_and_off(tmp_path):
         assert qa["captions_enabled"] is captions
         assert qa["audio"]["clipped_samples"] == 0
         assert qa["caption_cues"] > 0 if captions else qa["caption_cues"] == 0
+        assert qa["caption_cues_highlighted"] == int(captions)
         assert (root / f"captions-{captions}" / "captions.srt").exists() is captions
+        assert (root / f"captions-{captions}" / "captions.ass").exists() is captions
 
     one = studio.repo.artifact(project, root / "captions-False" / "chapter.mp4", "longform_chapter")
     two = studio.repo.artifact(project, root / "captions-True" / "chapter.mp4", "longform_chapter")

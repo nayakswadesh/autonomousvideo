@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from copy import deepcopy
-from math import ceil
+from math import ceil, isfinite
 from typing import Literal
 
 from pydantic import Field, ValidationError, field_validator
@@ -167,6 +167,36 @@ class LongFormResearchConversionDraft(Model):
     claims: list[Claim] = Field(default_factory=list)
     subjects: list[Subject] = Field(default_factory=list)
     source_notes: list[ResearchSourceNote] = Field(default_factory=list)
+
+
+def normalize_research_numeric_bounds(payload):
+    """Order reversed endpoints only when the supplied value is already inside them.
+
+    This conversion-only cleanup never rewrites claim text or provider receipts.
+    Missing, nonnumeric or genuinely inconsistent bounds remain for validation.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("claims"), list):
+        return payload, []
+    normalized = deepcopy(payload)
+    corrections = []
+    for index, claim in enumerate(normalized["claims"]):
+        if not isinstance(claim, dict) or claim.get("kind") != "numeric":
+            continue
+        value, lower, upper = (claim.get(key) for key in ("value", "lower", "upper"))
+        if not all(
+            isinstance(number, (int, float)) and not isinstance(number, bool)
+            and isfinite(number) for number in (value, lower, upper)
+        ):
+            continue
+        if lower > upper and upper <= value <= lower:
+            claim["lower"], claim["upper"] = upper, lower
+            corrections.append({
+                "claim_id": claim.get("id"), "claim_index": index,
+                "before": {"lower": lower, "upper": upper},
+                "after": {"lower": upper, "upper": lower},
+                "reason": "Reversed numeric endpoints; value already lies within the range.",
+            })
+    return normalized, corrections
 
 
 def observed_source_catalog(response: dict) -> list[Source]:
@@ -1249,7 +1279,18 @@ class OpenAILongFormResearch:
                 reasoning_effort="low",
             )
             try:
-                draft = LongFormResearchConversionDraft.model_validate_json(output_text(response))
+                payload, corrections = normalize_research_numeric_bounds(
+                    json.loads(output_text(response))
+                )
+                if corrections:
+                    if getattr(self.client, "trace", None):
+                        self.client.trace[-1]["research_numeric_normalizations"] = corrections
+                    for correction in corrections:
+                        logging.getLogger(__name__).warning(
+                            "Normalized reversed research bounds for %s: %s -> %s",
+                            correction["claim_id"], correction["before"], correction["after"],
+                        )
+                draft = LongFormResearchConversionDraft.model_validate(payload)
                 research = materialize_research_brief(draft, catalog)
                 if not research.claims or not research.sources:
                     raise ValueError("long-form research requires claims and sources")

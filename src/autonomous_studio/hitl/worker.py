@@ -40,19 +40,20 @@ class TelegramWorker:
             self.youtube = YouTubePublisher(self.repo)
         return self.youtube
 
-    async def upload_youtube_short(self, project_id):
+    async def upload_youtube(self, project_id):
         try:
             result = await asyncio.to_thread(self.youtube_publisher().publish, project_id)
             if result.status == "uploaded":
                 await self.adapter.text(
                     f"Project {project_id} uploaded privately to YouTube.\n"
+                    "The custom thumbnail was successfully uploaded.\n"
                     f"Video ID: {result.video_id}\n"
                     f"Open: https://studio.youtube.com/video/{result.video_id}/edit"
                 )
-            elif result.status == "uploaded_thumbnail_failed":
+            elif result.status in {"thumbnail_pending", "uploaded_thumbnail_failed"}:
                 await self.adapter.text(
-                    f"Project {project_id} was uploaded privately as {result.video_id}, but the "
-                    "custom thumbnail failed. Run the same command to retry only the thumbnail."
+                    f"Project {project_id} uploaded privately as {result.video_id}.\n"
+                    f"{result.message}\nRun the same command to retry only the thumbnail."
                 )
             else:
                 await self.adapter.text(
@@ -166,6 +167,29 @@ class TelegramWorker:
             self.studio.settings or Settings.environment()
         ).tts_provider
 
+    @property
+    def authentic_media_key(self):
+        return self.prefix + ":authentic_media_enabled"
+
+    @property
+    def gemini_voice_key(self):
+        return self.prefix + ":gemini_tts_voice"
+
+    def shared_media_voice_settings(self):
+        from autonomous_studio.config import Settings
+
+        settings = self.studio.settings or Settings.environment()
+        overrides = {}
+        for key, runtime_key, source_key in (
+            ("authentic_media_enabled", self.authentic_media_key, "authentic_media_source"),
+            ("gemini_tts_voice", self.gemini_voice_key, "gemini_tts_voice_source"),
+        ):
+            saved = self.repo.get_runtime(runtime_key)
+            if saved is not None:
+                overrides[key] = saved
+                overrides[source_key] = "telegram_saved"
+        return settings.shared_creation_settings(overrides)
+
     def project_longform_image_budget(self):
         from autonomous_studio.domain.models import LongFormVisualPolicy
 
@@ -207,6 +231,7 @@ class TelegramWorker:
         saved_longform_budget = self.preferred_longform_image_budget()
         saved_captions = self.preferred_closed_captions()
         return {
+            **self.shared_media_voice_settings(),
             "closed_captions": self.project_closed_captions(),
             "closed_captions_source": (
                 "telegram_saved" if saved_captions is not None else "environment_default"
@@ -243,6 +268,11 @@ class TelegramWorker:
             f"({current['longform_image_budget_source']})\n"
             f"Narration (Shorts and long-form): {current['tts_provider']} "
             f"({current['tts_provider_source']})\n"
+            f"Gemini voice (Shorts and long-form): {current['gemini_tts_voice']} "
+            f"({current['gemini_tts_voice_source']}; takes effect when Gemini is used)\n"
+            f"Authentic media (Shorts and long-form): "
+            f"{'yes' if current['authentic_media_enabled'] else 'no'} "
+            f"({current['authentic_media_source']})\n"
             f"YouTube category: Science & Technology "
             f"({current['youtube_category_id']})"
         )
@@ -295,7 +325,10 @@ class TelegramWorker:
                         else "Reply with feedback for this review."
                     )
                     prompt = await self.adapter.text(
-                        instruction,
+                        instruction + (
+                            " To change video tags, add tags: followed by a comma-separated list."
+                            if pending.gate == "publication" else ""
+                        ),
                         reply_markup={"force_reply": True, "selective": True},
                     )
                     self.repo.set_runtime(
@@ -405,6 +438,7 @@ class TelegramWorker:
                     await self.answer(callback["id"], "Recorded")
             else:
                 text = message.get("text", "").strip()
+                command = text.split(maxsplit=1)[0] if text else ""
                 reply_id = message.get("reply_to_message", {}).get("message_id")
                 approval_id = (
                     self.repo.get_runtime(f"{self.prefix}:reply:{reply_id}") if reply_id else None
@@ -505,13 +539,60 @@ class TelegramWorker:
                     )
                 elif text == "/settings":
                     await self.adapter.text(self.settings_text())
+                elif text and text.split()[0] == "/authenticmedia":
+                    parts = text.split()
+                    if len(parts) > 1:
+                        if len(parts) != 2 or parts[1].lower() not in {"yes", "no", "reset"}:
+                            raise ValueError("use /authenticmedia [yes|no|reset]")
+                        value = None if parts[1].lower() == "reset" else parts[1].lower() == "yes"
+                        self.repo.set_runtime_audited(
+                            self.authentic_media_key, value, actor=actor, external_id=external
+                        )
+                    current = self.shared_media_voice_settings()
+                    await self.adapter.text(
+                        "Authentic media (Shorts and long-form): "
+                        f"{'yes' if current['authentic_media_enabled'] else 'no'} "
+                        f"({current['authentic_media_source']}). Existing projects are unchanged."
+                    )
+                elif text and text.split()[0] == "/geminivoice":
+                    from autonomous_studio.config import Settings
+                    from autonomous_studio.providers.gemini_voices import (
+                        normalize_gemini_voice,
+                        prebuilt_voices,
+                    )
+
+                    parts = text.split()
+                    settings = self.studio.settings or Settings.environment()
+                    if len(parts) > 1:
+                        if len(parts) != 2:
+                            raise ValueError("use /geminivoice [name|reset]")
+                        # Validate before any durable write, including reset's effective default.
+                        voice = (
+                            None if parts[1].lower() == "reset"
+                            else normalize_gemini_voice(parts[1], settings.longform_tts_model)
+                        )
+                        if voice is None:
+                            settings.shared_creation_settings()
+                        self.repo.set_runtime_audited(
+                            self.gemini_voice_key, voice, actor=actor, external_id=external
+                        )
+                    current = self.shared_media_voice_settings()
+                    await self.adapter.text(
+                        f"Gemini voice (Shorts and long-form): {current['gemini_tts_voice']} "
+                        f"({current['gemini_tts_voice_source']}). "
+                        "Takes effect when Gemini is used. Existing projects are unchanged.\n"
+                        "Supported choices: "
+                        + ", ".join(prebuilt_voices(settings.longform_tts_model))
+                    )
                 elif text and text.split()[0] in {"/ttsprovider", "/longformtts"}:
                     parts = text.split()
                     if len(parts) == 1:
                         await self.adapter.text(
                             "Future Shorts and long-form narration: "
                             f"{self.project_longform_tts()}. "
-                            "Gemini uses Aoede; OpenAI uses its configured voice. "
+                            "Gemini uses "
+                            f"{self.shared_media_voice_settings()['gemini_tts_voice']}; "
+                            "OpenAI uses its configured voice. "
                             "Existing projects are unchanged."
                         )
                     elif len(parts) == 2 and parts[1].lower() in {"gemini", "openai", "reset"}:
@@ -645,10 +726,10 @@ class TelegramWorker:
                         f"{project.id}: {project.state}, version {project.version}.\n"
                         + (project.last_error or "")
                     )
-                elif text.startswith("/uploadyoutubeshorts "):
+                elif command in {"/uploadyoutube", "/uploadyoutubeshorts"}:
                     parts = text.split()
                     if len(parts) != 2:
-                        raise ValueError("use /uploadyoutubeshorts <project-id>")
+                        raise ValueError("use /uploadyoutube <project-id>")
                     project_id = parts[1]
                     project = self.repo.load(project_id)
                     if project.state != State.COMPLETED:
@@ -661,7 +742,7 @@ class TelegramWorker:
                         "after YouTube accepts it."
                     )
                     self.upload_tasks[project_id] = asyncio.create_task(
-                        self.upload_youtube_short(project_id)
+                        self.upload_youtube(project_id)
                     )
                 elif text == "/refreshyoutubeauth":
                     if any(not task.done() for task in self.upload_tasks.values()):
@@ -732,8 +813,10 @@ class TelegramWorker:
                         "/imagebudget <1-18> (show with /imagebudget; clear with reset)\n"
                         "/longformimagebudget <4-30> (default 30; persisted for future projects)\n"
                         "/ttsprovider gemini|openai|reset (show with /ttsprovider)\n"
+                        "/geminivoice <name>|reset (show choices with /geminivoice)\n"
+                        "/authenticmedia yes|no|reset (show with /authenticmedia)\n"
                         "/closedcaption yes|no (alias: /closed-caption)\n"
-                        "/uploadyoutubeshorts <completed-project-id>\n"
+                        "/uploadyoutube <completed-project-id>\n"
                         "/refreshyoutubeauth (renew saved YouTube access token)\n"
                         "/analytics <uploaded-project-id>\n"
                         "/analyticsstatus\n"

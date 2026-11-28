@@ -15,6 +15,7 @@ from autonomous_studio.providers.longform_visuals import (
 )
 from autonomous_studio.providers.openai import OpenAIClient
 from autonomous_studio.rendering.longform import _timed_caption_block
+from autonomous_studio.rendering.longform_captions import LAYOUT, block_caption_cards
 from autonomous_studio.rendering.longform_motion import frame_for_shot
 from autonomous_studio.workflow.engine import load_brief
 from autonomous_studio.workflow.motion_planning import _historical_simulation, plan_motion_chapter
@@ -317,6 +318,24 @@ def test_captions_follow_measured_phrase_onsets_not_uniform_block_time():
     assert cues[0][1] < 14.2
     assert cues[1][2].startswith("information")
     assert abs(cues[1][0] - 14.2) < 0.01
+
+
+def test_landscape_captions_fit_up_to_eight_words_and_keep_uncertain_copy():
+    text = "The brighter clouds helped observers map the entire region before sunrise."
+    observed = [
+        {"word": word, "start": i * 0.25, "end": (i + 1) * 0.25}
+        for i, word in enumerate(text.split())
+        if word != "observers"
+    ]
+    cards = block_caption_cards(text, observed, 1, 4)
+    assert [len(card.words) for card in cards] == [8, 3]
+    assert [word for card in cards for word in card.words] == text.split()
+    assert all(LAYOUT.left <= card.plate[0] < card.plate[2] <= LAYOUT.right for card in cards)
+    assert not cards[0].word_times
+    assert len(cards[1].word_times) == 3
+    without_timings = block_caption_cards(text, [], 1, 4)
+    assert [word for card in without_timings for word in card.words] == text.split()
+    assert all(not card.word_times for card in without_timings)
 
 
 def test_code_sequence_preserves_three_spoken_items_in_order():

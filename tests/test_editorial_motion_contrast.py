@@ -5,9 +5,16 @@ import pytest
 from PIL import Image
 from pydantic import TypeAdapter
 
-from autonomous_studio.domain.models import Presentation, Shot, ShotLook
+from autonomous_studio.domain.models import Presentation, Shot, ShotLook, VoiceSegment
 from autonomous_studio.rendering.contrast import local_backing
-from autonomous_studio.rendering.editorial import _camera_artwork, metric_card_value, scene
+from autonomous_studio.rendering.editorial import (
+    _camera_artwork,
+    _display_copy_key,
+    metric_card_value,
+    scene,
+)
+from autonomous_studio.rendering.renderer import _render_gallery_still
+from autonomous_studio.rendering.short_captions import BOTTOM, TOP, estimated_caption_cards
 
 
 def _project(shot):
@@ -25,6 +32,132 @@ def _study():
         "motion": "draw", "title": "Reconstructing motion",
         "steps": ["galaxy flows were reconstructed", "distances and velocities supplied data"],
     })
+
+
+def test_thumbnail_omits_narration_captions_but_keeps_the_designed_frame():
+    shot = _study()
+    shot.voice_segments = [VoiceSegment(
+        shot_id=shot.id, spoken_text="These labels explain the study.", estimated_duration=8.5,
+    )]
+    project = _project(shot)
+    project.spec.closed_captions = True
+    thumbnail = _render_gallery_still(project, shot, None)
+    video_frame = scene(project, shot, 0.85, captions=estimated_caption_cards(project, shot))
+    assert project.spec.closed_captions
+    assert thumbnail.crop((0, 0, 540, TOP)).tobytes() == (
+        video_frame.crop((0, 0, 540, TOP)).tobytes()
+    )
+    assert thumbnail.crop((0, TOP, 540, BOTTOM + 1)).tobytes() != (
+        video_frame.crop((0, TOP, 540, BOTTOM + 1)).tobytes()
+    )
+    project.spec.closed_captions = False
+    assert scene(project, shot, 0.85, captions=()).tobytes() == (
+        _render_gallery_still(project, shot, None).tobytes()
+    )
+
+
+@pytest.mark.parametrize("kind,content", [
+    ("hero_image", {}),
+    ("study_design", {"steps": ["First observation", "A second clue", "The result"]}),
+    ("qualitative_comparison", {"alternatives": ["A proposed explanation", "Measured evidence"]}),
+    ("timeline", {"labels": ["The first observation", "A new measurement", "A later discovery"]}),
+])
+def test_caption_band_is_clear_of_scene_text(kind, content):
+    shot = TypeAdapter(Shot).validate_python({
+        "kind": kind, "id": "safe-band", "start": 0, "duration": 9,
+        "title": "Following the evidence", "subtitle": "A clue worth exploring", **content,
+    })
+    project = _project(shot)
+    project.spec.closed_captions = True
+    records = []
+    scene(project, shot, 0.85, captions=(), records=records)
+    assert records
+    assert all(item["box"][3] <= TOP or item["box"][1] > BOTTOM for item in records)
+
+
+def test_qualitative_comparison_sizes_all_cards_from_the_longest_label():
+    shot = TypeAdapter(Shot).validate_python({
+        "kind": "qualitative_comparison",
+        "id": "islands",
+        "start": 0,
+        "duration": 7,
+        "title": "Calendar time and geology",
+        "alternatives": [
+            "Calendar dates: separated",
+            "Continental crust: not divided by the line",
+        ],
+        "motion": "reveal",
+    })
+    project = _project(shot)
+    records = []
+    final_frame = scene(project, shot, 0.85, records=records)
+    labels = [item for item in records if item["text"] in shot.alternatives]
+    assert [item["text"] for item in labels] == shot.alternatives
+    assert [item["lines"] for item in labels] == [1, 2]
+    assert {item["font_size"] for item in labels} == {31}
+    first, second = [item["box"] for item in labels]
+    assert (first[0], first[2], first[3] - first[1]) == (
+        second[0], second[2], second[3] - second[1]
+    )
+    assert second[1] > first[3]
+    assert all(item["contrast_estimate"] >= 4.5 for item in labels)
+
+    # At this point only the first card has finished entering.
+    early = scene(project, shot, 0.2)
+    for box, visible in ((first, True), (second, False)):
+        point = (42, (box[1] + box[3]) // 2)
+        assert final_frame.getpixel(point) == (234, 184, 120)
+        assert (early.getpixel(point) == final_frame.getpixel(point)) is visible
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("Water loss + sugar conversion.", "  WATER LOSS and  sugar conversion  "),
+    ("Curie’s result.", "Curie's result"),
+])
+def test_display_copy_matches_cosmetic_variants(left, right):
+    assert _display_copy_key(left) == _display_copy_key(right)
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("−16 °C", "16 °C"),
+    ("+ 16 °C", "16 °C"),
+    ("< 30%", "30%"),
+    ("A + B", "A and B"),
+    ("80% of original water", "80% of final mass"),
+    ("Lab result", "Lab result only"),
+    ("Does it freeze?", "Does it freeze"),
+])
+def test_display_copy_keeps_signs_units_and_qualifications(left, right):
+    assert _display_copy_key(left) != _display_copy_key(right)
+
+
+def test_study_copy_dedup_preserves_spoken_caption_and_timed_reveal():
+    shot = _study()
+    shot.entrance_cues = ["galaxy flows", "distances and velocities"]
+    shot.voice_segments = [VoiceSegment(
+        shot_id=shot.id,
+        spoken_text="First, galaxy flows were reconstructed using distances and velocities.",
+        offset=0.2,
+        estimated_duration=7.0,
+    )]
+    project = _project(shot)
+    project.spec.closed_captions = True
+    look = project.spec.presentation.shots[0]
+    look.eyebrow = "Galaxy flows were reconstructed."
+    look.annotation = "Laboratory result"
+    early, late = [], []
+    before_cue = scene(project, shot, 0.06, records=early)
+    after_cue = scene(project, shot, 0.60, records=late)
+    for records in (early, late):
+        texts = [record["text"] for record in records]
+        assert shot.voice_segments[0].spoken_text in texts
+        assert "Galaxy flows were reconstructed." not in texts
+        assert "Laboratory result" in texts
+    # Preflight records the layout even at zero opacity. Check actual pixels for timing.
+    label_region = (74, 409, 498, 465)
+    assert before_cue.crop(label_region).getcolors() == [(424 * 56, (16, 25, 35))]
+    assert len(after_cue.crop(label_region).getcolors()) > 1
+    assert [r["text"] for r in late].count(shot.steps[0]) == 1
 
 
 def test_local_contrast_only_adds_backing_when_needed():

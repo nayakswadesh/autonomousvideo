@@ -756,6 +756,10 @@ def plan_motion_chapter(
                     (item for item in reversed(shots) if item["kind"] == "camera"), None
                 )
                 _present_image_shot(shot, assets[asset_id], previous_camera)
+                if project.get("creation_settings", {}).get(
+                    "opening_composition_policy"
+                ) == "subject-safe-v1":
+                    shot["headline_layout"] = "subject_safe"
             shots.append(shot)
             decisions.append(
                 {

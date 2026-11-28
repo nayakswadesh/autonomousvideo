@@ -25,6 +25,7 @@ from autonomous_studio.domain.models import (
     StudyDesignShot,
     VoiceSegment,
 )
+from autonomous_studio.hitl.adapters import review_message
 from autonomous_studio.providers.archival import WikimediaCommonsMedia
 from autonomous_studio.providers.asset_planner import (
     OpenAIAssetPlanner,
@@ -158,7 +159,9 @@ def test_metric_headline_is_normalized_out_of_its_dedicated_slot(
     tmp_path, brief, catalog, monkeypatch
 ):
     _, project = setup_project(tmp_path, brief, catalog)
-    monkeypatch.setattr("autonomous_studio.providers.asset_planner.scene", lambda *args: None)
+    monkeypatch.setattr(
+        "autonomous_studio.providers.asset_planner.scene", lambda *args, **kwargs: None
+    )
     plan = asyncio.run(Planner().plan(project))
     metric = next(shot for shot in project.spec.shots if shot.kind == "big_metric")
     look = next(item for item in plan.display if item.shot_id == metric.id)
@@ -176,7 +179,9 @@ def test_numeric_slot_normalizer_uses_approved_subtitle_and_one_metric_slot(
     tmp_path, brief, catalog, monkeypatch
 ):
     _, project = setup_project(tmp_path, brief, catalog)
-    monkeypatch.setattr("autonomous_studio.providers.asset_planner.scene", lambda *args: None)
+    monkeypatch.setattr(
+        "autonomous_studio.providers.asset_planner.scene", lambda *args, **kwargs: None
+    )
     plan = asyncio.run(Planner().plan(project))
     ranked = next(shot for shot in project.spec.shots if shot.kind == "rank_reveal")
     look = next(item for item in plan.display if item.shot_id == ranked.id)
@@ -195,7 +200,9 @@ def test_metric_pair_numbers_are_approved_but_not_duplicated_or_invented(
     tmp_path, brief, catalog, monkeypatch
 ):
     _, project = setup_project(tmp_path, brief, catalog)
-    monkeypatch.setattr("autonomous_studio.providers.asset_planner.scene", lambda *args: None)
+    monkeypatch.setattr(
+        "autonomous_studio.providers.asset_planner.scene", lambda *args, **kwargs: None
+    )
     original = project.spec.shots[1]
     base = original.model_dump(include=set(MetricPairShot.model_fields) - {"kind", "metrics"})
     base["subtitle"] = ""
@@ -225,7 +232,9 @@ def test_study_design_numbers_in_rendered_steps_are_not_repeated(
     tmp_path, brief, catalog, monkeypatch
 ):
     _, project = setup_project(tmp_path, brief, catalog)
-    monkeypatch.setattr("autonomous_studio.providers.asset_planner.scene", lambda *args: None)
+    monkeypatch.setattr(
+        "autonomous_studio.providers.asset_planner.scene", lambda *args, **kwargs: None
+    )
     original = project.spec.shots[1]
     base = original.model_dump(include=set(StudyDesignShot.model_fields) - {"kind", "steps"})
     base["subtitle"] = "Evidence for cosmic particles"
@@ -511,7 +520,9 @@ def test_story_preflight_uses_production_comparison_card_geometry(tmp_path, brie
 
 def test_display_numbers_unicode_and_unsupported_values(tmp_path, brief, catalog, monkeypatch):
     _, p = setup_project(tmp_path, brief, catalog)
-    monkeypatch.setattr("autonomous_studio.providers.asset_planner.scene", lambda *args: None)
+    monkeypatch.setattr(
+        "autonomous_studio.providers.asset_planner.scene", lambda *args, **kwargs: None
+    )
     p.spec.shots[0].title = "Ranks 1–3 remain provisional"
     p.spec.shots[0].subtitle = "≈243,000 reported deaths"
     plan = asyncio.run(Planner().plan(p))
@@ -529,7 +540,9 @@ def test_decorative_eyebrow_numbers_are_removed_without_changing_editorial_copy(
     tmp_path, brief, catalog, monkeypatch
 ):
     _, p = setup_project(tmp_path, brief, catalog)
-    monkeypatch.setattr("autonomous_studio.providers.asset_planner.scene", lambda *args: None)
+    monkeypatch.setattr(
+        "autonomous_studio.providers.asset_planner.scene", lambda *args, **kwargs: None
+    )
     plan = asyncio.run(Planner().plan(p))
     rank = next(s for s in p.spec.shots if s.kind == "rank_reveal")
     look = next(s for s in plan.display if s.shot_id == rank.id)
@@ -859,6 +872,10 @@ def test_automatic_assets_end_to_end_and_restart(tmp_path, catalog, topic):
     assert cleared.state == State.PUBLICATION_CLEARANCE and not cleared.pending()
     pending = asyncio.run(restarted.run(p.id))
     assert pending.pending().gate == "publication"
+    recommended_tags = metadata["upload"]["snippet"]["tags"]
+    assert recommended_tags and all(not tag.startswith("#") for tag in recommended_tags)
+    assert pending.publication.video_tags == recommended_tags
+    assert ", ".join(recommended_tags) in review_message(pending, pending.pending()).text
     assert not (project_root / "final-video.mp4").exists()
     prototype_id = pending.current_artifacts("prototype")[-1].id
     revision = restarted.revise(
@@ -872,12 +889,21 @@ def test_automatic_assets_end_to_end_and_restart(tmp_path, catalog, topic):
     pending = asyncio.run(restarted.run(p.id))
     assert pending.pending().gate == "publication"
     assert pending.publication.title == "A clearer test title"
+    assert pending.publication.video_tags == recommended_tags
+    with pytest.raises(ValueError, match="500-character limit"):
+        restarted.revise(p.id, "tags: " + "a" * 499 + " b", actor="test-harness")
+    restarted.revise(
+        p.id, "tags: Earthquake history, Earthquake History, Seismology", actor="test-harness"
+    )
+    pending = asyncio.run(restarted.run(p.id))
+    assert pending.publication.video_tags == ["Earthquake history", "Seismology"]
     metadata = yaml.safe_load(
         restarted.repo.verify(pending, pending.current_artifacts("youtube_metadata")[-1]).read_text(
             encoding="utf-8"
         )
     )
     assert len(http.calls) == 2
+    assert metadata["upload"]["snippet"]["tags"] == pending.publication.video_tags
     cleared = restarted.decide(p.id, "publication", "approve", actor="test-harness")
     assert cleared.state == State.COMPLETED
     expected = {

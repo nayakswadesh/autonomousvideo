@@ -5,14 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
-from difflib import SequenceMatcher
 from pathlib import Path
 
-from autonomous_studio.audio.alignment import tokens
 from autonomous_studio.audio.mixer import align_pcm_duration, pcm_metrics
 from autonomous_studio.domain.models import hashable_longform_chapter
 from autonomous_studio.rendering.ffmpeg import FFmpeg
+from autonomous_studio.rendering.longform_captions import (
+    block_caption_cards,
+    caption_filter,
+    caption_text,
+    landscape_caption_style,
+    write_ass,
+    write_srt,
+)
 from autonomous_studio.rendering.longform_motion import (
     PRODUCTION_MOTION_VERSION,
     render_motion_silent,
@@ -82,6 +87,8 @@ def chapter_input_hash(project, chapter, music):
         "mix": project.spec.brief.mix.model_dump(mode="json"),
         "captions": project.spec.closed_captions,
     }
+    if project.spec.closed_captions:
+        data["caption_style"] = landscape_caption_style()
     if chapter.id in project.longform_semantic_decisions:
         from pydantic import TypeAdapter
 
@@ -153,107 +160,11 @@ def narration_windows(chapter, voices, *, strict=True):
     return windows
 
 
-def _srt_time(seconds):
-    millis = round(seconds * 1000)
-    hours, millis = divmod(millis, 3_600_000)
-    minutes, millis = divmod(millis, 60_000)
-    whole, millis = divmod(millis, 1000)
-    return f"{hours:02}:{minutes:02}:{whole:02},{millis:03}"
-
-
-def _caption_chunks(text):
-    """Small, clause-aware groups; em dashes can form a natural speech break."""
-    words = text.replace("—", "— ").split()
-    chunks, current = [], []
-    for word in words:
-        current.append(word)
-        if word.endswith("—"):
-            if chunks and len(current) < 3 and len(chunks[-1]) + len(current) <= 10:
-                chunks[-1].extend(current)
-            else:
-                chunks.append(current)
-            current = []
-        elif len(current) >= 8 or (len(current) >= 4 and re.search(r"[.!?;:]$", word)):
-            chunks.append(current)
-            current = []
-    if current:
-        if chunks and len(current) < 3 and len(chunks[-1]) + len(current) <= 10:
-            chunks[-1].extend(current)
-        else:
-            chunks.append(current)
-    return chunks
-
-
 def _timed_caption_block(text, timestamps, start, end):
-    chunks = _caption_chunks(text)
-    if not timestamps:
-        raise ValueError("Word timings are required for long-form captions")
-    words = [word for chunk in chunks for word in chunk]
-    scripted, script_owner = [], []
-    observed, observed_owner = [], []
-    for index, word in enumerate(words):
-        for token in tokens(word):
-            scripted.append(token)
-            script_owner.append(index)
-    for index, item in enumerate(timestamps):
-        for token in tokens(str(item["word"])):
-            observed.append(token)
-            observed_owner.append(index)
-    matcher = SequenceMatcher(None, scripted, observed, autojunk=False)
-    if matcher.ratio() < 0.72:
-        raise ValueError("Caption word alignment differs too much from approved narration")
-    aligned = {}
-    for left, right, count in matcher.get_matching_blocks():
-        for offset in range(count):
-            aligned[script_owner[left + offset]] = observed_owner[right + offset]
-    if not aligned:
-        raise ValueError("Caption word alignment has no matching speech")
-    result, cursor = [], start
-    word_cursor = 0
-    for chunk in chunks:
-        indices = [aligned[i] for i in range(word_cursor, word_cursor + len(chunk)) if i in aligned]
-        if not indices:
-            raise ValueError("A caption phrase could not be aligned to speech")
-        first, last = min(indices), max(indices)
-        cue_start = max(cursor, start + float(timestamps[first]["start"]))
-        cue_end = min(end, start + float(timestamps[last]["end"]) + 0.12)
-        if cue_end <= cue_start:
-            cue_end = min(end, cue_start + 0.08)
-        if cue_end <= cue_start:
-            raise ValueError("Caption cue has no duration")
-        result.append((cue_start, cue_end, " ".join(chunk).replace("— ", "—")))
-        cursor = cue_start + 0.01
-        word_cursor += len(chunk)
-    # End an earlier cue at the next phrase onset rather than leave the old
-    # caption visible while the next phrase is already being spoken.
     return [
-        (a, min(b, result[index + 1][0]) if index + 1 < len(result) else b, caption)
-        for index, (a, b, caption) in enumerate(result)
+        (card.start, card.end, caption_text(card))
+        for card in block_caption_cards(text, timestamps, start, end)
     ]
-
-
-def write_captions(windows, path, word_timings):
-    cues = []
-    for block, _, start, end in windows:
-        cues.extend(_timed_caption_block(block.text, word_timings.get(block.id, []), start, end))
-    path.write_text(
-        "\n\n".join(
-            f"{index}\n{_srt_time(start)} --> {_srt_time(end)}\n{text}"
-            for index, (start, end, text) in enumerate(cues, 1)
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    return len(cues)
-
-
-def _subtitle_filter(path):
-    escaped = path.resolve().as_posix().replace(":", r"\:").replace("'", r"\'")
-    return (
-        f"subtitles='{escaped}':force_style='FontName=Arial,FontSize=24,"
-        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00101923,Outline=2,"
-        "Alignment=2,MarginV=55'"
-    )
 
 
 def _duck_expression(windows, gain_db, attack, release):
@@ -280,10 +191,16 @@ def render_chapter(
     windows = narration_windows(chapter, project.longform_voices)
     fps = brief.fps
     silent = output / "visual.mp4"
-    captions = output / "captions.srt"
-    cue_count = 0
+    captions = None
+    caption_cards = []
     if project.spec.closed_captions:
-        cue_count = write_captions(windows, captions, project.longform_word_timings)
+        captions = output / "captions.ass"
+        for block, _, start, end in windows:
+            caption_cards.extend(block_caption_cards(
+                block.text, project.longform_word_timings.get(block.id, []), start, end
+            ))
+        write_srt(caption_cards, output / "captions.srt")
+        write_ass(caption_cards, captions)
     motion_plan = None
     from autonomous_studio.workflow.semantic_integration import (
         family_first_chapter,
@@ -362,7 +279,7 @@ def render_chapter(
             motion_plan,
             silent,
             ffmpeg=ffmpeg,
-            captions_path=captions if project.spec.closed_captions else None,
+            captions_path=captions,
         )
     else:
         visuals, filters = [], []
@@ -396,8 +313,8 @@ def render_chapter(
             + f"concat=n={len(chapter.visual_beats)}:v=1:a=0[sequence]"
         )
         filters.append(
-            f"[sequence]{_subtitle_filter(captions)}[finished]"
-            if project.spec.closed_captions
+            f"[sequence]{caption_filter(captions)}[finished]"
+            if captions is not None
             else "[sequence]null[finished]"
         )
         ffmpeg.run(
@@ -524,7 +441,8 @@ def render_chapter(
         "audio_alignment_seconds": audio_alignment,
         "captions_enabled": project.spec.closed_captions,
         "music_offset": chapter_music_offset(project, chapter, music),
-        "caption_cues": cue_count,
+        "caption_cues": len(caption_cards),
+        "caption_cues_highlighted": sum(bool(card.word_times) for card in caption_cards),
         "motion_planner": MOTION_PLANNER_VERSION if motion_plan else None,
         "motion_shots": len(motion_plan.shots) if motion_plan else 0,
         "speech_windows": [

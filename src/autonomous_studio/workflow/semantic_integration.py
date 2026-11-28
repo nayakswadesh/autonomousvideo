@@ -439,14 +439,15 @@ def validate_decision_inputs(
             raise ValueError(f"semantic scene changed approved narration for {beat['id']}")
         if scene.provenance != "illustrative":
             raise ValueError("semantic director cannot self-certify verified provenance")
-        if not beat["claim_ids"]:
-            raise ValueError("semantic diagram needs claim links to the approved speech")
+        # Speech and visual choices have already been approved. Optional claim
+        # links are provenance metadata, not a prerequisite for constructing a scene.
         asset_report = scene_asset_report(scene)
-        if (scene.family, scene.treatment) == ("cutaway", "focal_inset") and not (
+        if scene.family == "cutaway" and scene.treatment in {"guided", "focal_inset"} and not (
             detailed_subject_asset(scene.base_asset_concept)
         ):
             raise ValueError(
-                f"focal inset needs a detailed subject illustration, not an icon: {beat['id']}"
+                f"{scene.treatment} cutaway needs a detailed subject illustration, "
+                f"not an icon: {beat['id']}"
             )
         if any(
             item["status"] != "ready" or item["match"] == "generic_fallback"

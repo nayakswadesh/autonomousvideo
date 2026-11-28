@@ -344,7 +344,7 @@ def default_catalog() -> AssetCatalog:
 
 
 def detailed_subject_asset(concept: str | None) -> bool:
-    """A focal inset cannot magnify a generic icon as if it depicted real anatomy."""
+    """A cutaway needs a detailed subject, not a generic icon as apparent anatomy."""
     if not concept:
         return False
     catalog = default_catalog()

@@ -13,6 +13,7 @@ from autonomous_studio.hitl.worker import TelegramWorker
 from autonomous_studio.providers.http import RemoteError
 from autonomous_studio.providers.mock import MockDirector, tone
 from autonomous_studio.providers.openai import (
+    FullShotPlanDraft,
     IncompleteResponseError,
     NarrativeDraft,
     OpenAIClient,
@@ -184,6 +185,7 @@ def test_default_output_limit_is_20000_and_can_be_overridden(monkeypatch):
         StoryDraft.model_json_schema(),
         NarrativeDraft.model_json_schema(),
         ShotPlanDraft.model_json_schema(),
+        FullShotPlanDraft.model_json_schema(),
     ],
 )
 def test_strict_schema(schema):
@@ -413,6 +415,33 @@ def test_research_rejects_unobserved_citations(tmp_path, brief):
     provider = OpenAIResearch(OpenAIClient(Settings(api_key="test"), tmp_path, http))
     with pytest.raises(ValueError, match="not observed"):
         asyncio.run(provider.research(brief))
+
+
+@pytest.mark.parametrize("observed,cited,accepted", [
+    ("https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2018jc014479",
+     "https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2018JC014479", True),
+    ("https://doi.org/10.1029/paper", "https://doi.org/10.1029/Paper", True),
+    ("https://example.org/paper", "https://example.org/Paper", False),
+    ("https://doi.org/10.1029/paper", "https://doi.org/10.1029/Paper?other=1", False),
+    ("https://doi.org/10.1029/paper", "https://doi.org/10.1029/Papers", False),
+])
+def test_short_research_doi_case_maps_only_to_observed_source(
+    tmp_path, brief, observed, cited, accepted
+):
+    data = brief.research.model_dump(mode="json")
+    data["sources"][0]["url"] = cited
+    urls = [observed, *(source["url"] for source in data["sources"][1:])]
+    http = FakeHTTP([response("Evidence", urls), response(json.dumps(data))])
+    provider = OpenAIResearch(OpenAIClient(Settings(api_key="test"), tmp_path, http))
+
+    if accepted:
+        result = asyncio.run(provider.research(brief))
+        assert result.sources[0].url == observed
+        assert [c.model_dump(mode="json") for c in result.claims] == data["claims"]
+    else:
+        with pytest.raises(ValueError, match="not observed"):
+            asyncio.run(provider.research(brief))
+    assert len(http.calls) == 2
 
 
 def test_research_repairs_clear_ranking_direction_without_an_extra_call(tmp_path, brief):
@@ -661,6 +690,15 @@ def test_full_director_contract_requires_complete_countdown(tmp_path):
     assert "For animated study_design steps and qualitative_comparison alternatives" in shot_prompt
     assert "For other animated rows, entrance_cues remain optional" in shot_prompt
     assert "Cues use estimated word positions" in shot_prompt
+    assert "identify at least two distinct, meaningful groups, methods, or findings" in shot_prompt
+    assert "Never add a placeholder, restatement, or unsupported item" in shot_prompt
+    assert "animated items and cues match one-to-one" in shot_prompt
+    shots_schema = http.calls[1][1]["text"]["format"]["schema"]["properties"]["shots"]
+    assert (shots_schema["minItems"], shots_schema["maxItems"]) == (6, 18)
+    five_shots = {**plan, "shots": plan["shots"][:5]}
+    assert len(ShotPlanDraft.model_validate(five_shots).shots) == 5
+    with pytest.raises(ValueError, match="at least 6 items"):
+        FullShotPlanDraft.model_validate(five_shots)
     assert http.calls[0][1]["background"] is True
     assert http.calls[0][1]["reasoning"]["effort"] == "medium"
     assert http.calls[1][1]["reasoning"]["effort"] == "low"
@@ -683,6 +721,10 @@ def test_full_director_contract_requires_complete_countdown(tmp_path):
     assert len(repair_http.calls) == 3
     assert repair_http.calls[1][1]["model"] == "gpt-5.6-sol"
     assert repair_http.calls[2][1]["model"] == "gpt-6-luna"
+    assert repair_http.calls[2][1]["text"]["format"]["schema"]["properties"]["shots"] == (
+        shots_schema
+    )
+    assert "preserve the other shots and the shot count" in repair_http.calls[2][1]["input"]
 
 
 def test_director_reuses_validated_narrative_after_shot_timeout(tmp_path):
@@ -963,8 +1005,17 @@ def test_telegram_script_approval_is_acknowledged_immediately(tmp_path, brief):
     assert "Preparing visuals, music, audio mix" in messages[-1]["text"]
 
 
-def test_telegram_private_youtube_upload_is_queued_and_reported(tmp_path, brief):
+@pytest.mark.parametrize("longform", [False, True])
+@pytest.mark.parametrize("upload_status,expected_text", [
+    ("uploaded", "custom thumbnail was successfully uploaded"),
+    ("thumbnail_pending", "YouTube is still processing the video"),
+])
+def test_telegram_private_youtube_upload_is_queued_and_reported(
+    tmp_path, brief, longform, upload_status, expected_text
+):
     studio = Studio(tmp_path)
+    if longform:
+        brief = load_brief(Path("examples/longform-pilot.yaml"))
     project = studio.create(brief)
     project.state = State.COMPLETED
     studio.repo.save(project, "completed_fixture", {})
@@ -975,8 +1026,9 @@ def test_telegram_private_youtube_upload_is_queued_and_reported(tmp_path, brief)
             assert project_id == project.id
 
             class Result:
-                status = "uploaded"
+                status = upload_status
                 video_id = "private-video-1"
+                message = "YouTube is still processing the video. The thumbnail is pending."
 
             return Result()
 
@@ -986,7 +1038,7 @@ def test_telegram_private_youtube_upload_is_queued_and_reported(tmp_path, brief)
         "message": {
             "chat": {"id": 123},
             "from": {"id": 42},
-            "text": f"/uploadyoutubeshorts {project.id}",
+            "text": f"/uploadyoutube {project.id}",
         },
     }
 
@@ -999,6 +1051,9 @@ def test_telegram_private_youtube_upload_is_queued_and_reported(tmp_path, brief)
     messages = [payload["text"] for method, payload in adapter.sent if method == "sendMessage"]
     assert "Private YouTube upload queued" in messages[0]
     assert "uploaded privately" in messages[-1]
+    assert expected_text in messages[-1]
+    if upload_status == "thumbnail_pending":
+        assert "retry only the thumbnail" in messages[-1]
 
 
 def test_telegram_can_refresh_youtube_token_without_uploading(tmp_path):

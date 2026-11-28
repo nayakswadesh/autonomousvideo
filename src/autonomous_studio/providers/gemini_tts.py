@@ -21,14 +21,22 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
 def gemini_speech_payload(model, segment, spec, *, delivery_profile=None):
     if not segment.spoken_text.strip():
         raise ValueError("Gemini TTS requires nonempty approved narration")
+    modern_delivery = delivery_profile and delivery_profile.get("name") == (
+        "conversational-explainer-v2"
+    )
     style = (
+        f"{spec.style}. {delivery_profile['style']} "
+        f"Block performance: {segment.delivery_direction}. "
+        "Read the supplied words exactly; do not add, omit, or paraphrase. "
+        f"Language: {spec.language}."
+    ) if modern_delivery else (
         f"{spec.style}. {segment.delivery_direction}. "
         "One consistent documentary narrator across adjoining clips. "
         "Speak naturally with meaningful emphasis and room to absorb important ideas; "
         "do not rush or add, omit, or paraphrase words. "
         f"Language: {spec.language}."
     )
-    if delivery_profile:
+    if delivery_profile and not modern_delivery:
         # Performance direction belongs in metadata, never in the approved words.
         style += " " + delivery_profile["style"]
     if spec.pronunciation_notes or segment.important_pronunciations:

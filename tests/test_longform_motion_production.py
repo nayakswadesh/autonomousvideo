@@ -5,6 +5,7 @@ from PIL import Image
 
 from autonomous_studio.domain.motion import MotionPlan
 from autonomous_studio.rendering.ffmpeg import FFmpeg
+from autonomous_studio.rendering.longform_captions import block_caption_cards, write_ass
 from autonomous_studio.rendering.longform_motion import frame_for_shot, render_motion_silent
 from autonomous_studio.workflow import Studio
 from autonomous_studio.workflow.engine import load_brief
@@ -49,12 +50,14 @@ def test_production_motion_renders_captions_on_and_off_and_blocks_guided_pilot(t
     project.longform_media["sample"] = studio.repo.artifact(project, picture, "longform_visual")
     plan = _plan(project.id)
     ffmpeg = FFmpeg()
-    captions = root / "captions.srt"
-    captions.write_text(
-        "1\n00:00:00,100 --> 00:00:00,900\nThe specimen\n\n"
-        "2\n00:00:01,100 --> 00:00:01,900\nMeasured difference\n",
-        encoding="utf-8",
+    captions = root / "captions.ass"
+    cards = block_caption_cards(
+        "The specimen.",
+        [{"word": "The", "start": 0, "end": 0.3},
+         {"word": "specimen", "start": 0.3, "end": 0.7}],
+        0.1, 0.9,
     )
+    write_ass(cards, captions)
     for enabled in (False, True):
         output = root / f"motion-{enabled}.mp4"
         render_motion_silent(studio.repo, project, plan, output, ffmpeg=ffmpeg,
@@ -62,6 +65,13 @@ def test_production_motion_renders_captions_on_and_off_and_blocks_guided_pilot(t
         info = ffmpeg.inspect(output)
         assert info["decodable"] and (info["width"], info["height"]) == (640, 360)
         assert abs(info["duration"] - 2) < 0.1
+        still = root / f"caption-frame-{enabled}.png"
+        ffmpeg.run(["-ss", "0.25", "-i", output, "-frames:v", "1", still])
+        pixels = Image.open(still).convert("RGB").crop((0, 320, 640, 360)).getcolors(640 * 40)
+        assert any(
+            r > 200 and r > g + 8 and g > b + 28
+            for _, (r, g, b) in pixels
+        ) is enabled
     frame = frame_for_shot(plan.shots[1].model_dump(mode="json"), 1.9, (640, 360), {})
     assert frame.size == (640, 360)
     rejected = plan.model_copy(deep=True)

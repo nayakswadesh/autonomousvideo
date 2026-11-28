@@ -784,6 +784,25 @@ def _working_visual_selection():
     }
 
 
+def test_route_reveal_labels_normalize_arrows_before_font_validation():
+    raw = _working_visual_selection()
+    raw["design_choice"] = "journey/route"
+    raw["visual_type"] = "map"
+    raw["screen_blueprint"]["graphic_intents"] = [{"mode": "none"}, {"mode": "none"}]
+    cue = raw["reveal_cues"][1]
+    cue.update(label="Western Europe → Azores", short_label="Europe→Azores")
+    selection = VisualBeatSelection.model_validate(raw)
+    assert selection.to_draft().overlay_text[1] == "Western Europe to Azores"
+    assert selection.reveal_cues[1].short_label == "Europe to Azores"
+    assert selection.reveal_cues[1].spoken_anchor == cue["spoken_anchor"]
+    assert cue["label"] == "Western Europe → Azores"
+
+    non_route = _working_visual_selection()
+    non_route["reveal_cues"][1]["label"] = "Start → finish"
+    with pytest.raises(ValueError, match="renderer font cannot display U\\+2192"):
+        VisualBeatSelection.model_validate(non_route)
+
+
 @pytest.mark.parametrize("extra", [[""], ["", ""], [" \t\n"]])
 def test_visual_planner_ignores_only_surplus_trailing_blank_support(extra):
     raw = _working_visual_selection()

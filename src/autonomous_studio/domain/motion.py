@@ -90,6 +90,7 @@ class CameraMove(ShotBase):
     secondary_label: str = Field(default="", max_length=100)
     hook_headline: str = Field(default="", max_length=72)
     thumbnail_headline: str = Field(default="", max_length=72)
+    headline_layout: Literal["legacy", "subject_safe"] = "legacy"
     # Legacy defaults preserve saved approved plans when the renderer is upgraded.
     motion_style: Literal[
         "legacy", "push_in", "pull_back", "drift", "hold_then_push", "hold"

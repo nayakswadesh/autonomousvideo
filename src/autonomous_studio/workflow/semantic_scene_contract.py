@@ -10,7 +10,11 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass
 
-from autonomous_studio.rendering.semantic_assets import CODE_SYMBOLS, default_catalog
+from autonomous_studio.rendering.semantic_assets import (
+    CODE_SYMBOLS,
+    default_catalog,
+    detailed_subject_asset,
+)
 from autonomous_studio.rendering.semantic_diagrams import SCENE_MODELS
 from autonomous_studio.rendering.visual_registry import (
     effective_design_treatment,
@@ -230,22 +234,33 @@ def bind_required_graphic_assets(
     blueprint so equivalent model wording cannot change procurement behavior.
     """
     blueprint = beat.get("screen_blueprint")
-    if not blueprint:
-        return payload, []
     result = deepcopy(payload)
     catalog = default_catalog()
     decisions = []
 
-    if (contract.family, contract.treatment) == ("cutaway", "guided"):
+    if contract.family == "cutaway" and contract.treatment in {"guided", "focal_inset"}:
         base = result.get("base_asset_concept")
-        base_choice = catalog.select(base) if base else None
-        if not base_choice or base_choice.match != "exact":
-            symbol = result.get("symbol", "")
-            choice = catalog.select(symbol) if symbol else None
-            if choice and choice.match == "exact" and catalog.get(choice.asset_id).status == "ready":
-                result["base_asset_concept"] = symbol
-                decisions.append({"requested": symbol, "asset_id": choice.asset_id,
-                                  "reason": "exact local guided base"})
+        if not isinstance(base, str) or not base.strip() or (
+            base.strip().removeprefix("illustrate:").casefold() in {"box", "code/box"}
+        ):
+            raise ValueError(f"{beat['id']} {contract.treatment} cutaway needs a base illustration")
+        base = base.strip()
+        if detailed_subject_asset(base):
+            choice = catalog.select(base)
+            decisions.append({"requested": base, "asset_id": choice.asset_id,
+                              "reason": "exact detailed cutaway subject"})
+        else:
+            # Share the focal-inset procurement path: a whole subject illustration
+            # must never silently degrade to an unregistered symbol or generic icon.
+            result["base_asset_concept"] = (
+                base if base.startswith("illustrate:") else f"illustrate:{base}"
+            )
+            result["symbol"] = "box"  # Schema placeholder; resolved artwork is mandatory.
+            decisions.append({"requested": base, "asset_id": "pending/generated",
+                              "reason": "required cutaway subject has no detailed local asset"})
+
+    if not blueprint:
+        return result, decisions
 
     for index, slot in enumerate(contract.slots, start=bool(contract.opening)):
         intent = blueprint["graphic_intents"][index]
@@ -427,6 +442,15 @@ def build_scene_contract(beat: dict, family: str, treatment: str) -> SceneContra
         opening = None
         cues = list(zip(labels, anchors, strict=True))
     schema = deepcopy(SCENE_MODELS[family].model_json_schema())
+    if family == "cutaway" and treatment in {"guided", "focal_inset"}:
+        schema["properties"]["base_asset_concept"] = {
+            "type": "string", "minLength": 10,
+            "description": (
+                "Required whole-subject illustration, distinct from the part callout icons. "
+                "Use a listed detailed local asset or illustrate:<concrete subject description>. "
+                "Show the parts/features the callouts describe; never null or a generic box."
+            ),
+        }
     for name in (
         "id", "topic", "narration", "duration", "provenance", "family",
         "treatment", "opening_at",

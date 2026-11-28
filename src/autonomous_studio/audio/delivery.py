@@ -4,15 +4,12 @@
 def new_longform_delivery_profile():
     """Return a fresh snapshot so later defaults cannot change a saved performance."""
     return {
-        "name": "conversational-explainer",
+        "name": "conversational-explainer-v2",
         "style": (
-            "Explain the story to an interested newcomer in an unhurried, conversational "
-            "voice. Vary cadence naturally: move lightly through connective phrases, "
-            "articulate unfamiliar terms and consequential statements deliberately, and "
-            "let a completed insight settle. Use selective emphasis and natural sentence "
-            "endings, not constant dramatic stress or a uniformly slow recital. Keep the "
-            "same narrator identity and comfortable pitch across blocks. Do not add "
-            "theatrical breaths, filler or exaggerated suspense."
+            "Explain to an interested newcomer in a conversational voice. Keep one "
+            "consistent narrator identity and comfortable pitch across blocks. Follow "
+            "the block's selective delivery notes with natural cadence and restrained "
+            "emphasis; ordinary connective passages need no added drama."
         ),
     }
 

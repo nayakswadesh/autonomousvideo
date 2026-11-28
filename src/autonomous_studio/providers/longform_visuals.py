@@ -19,6 +19,12 @@ from pydantic import Field, ValidationError, model_validator
 
 from autonomous_studio.domain.longform_feedback import remove_image_quotas
 from autonomous_studio.domain.longform_policy import creative_attempts, tag_last_trace
+from autonomous_studio.domain.media_policy import (
+    MediaPolicyError,
+    enforce_media_policy,
+    media_policy_prompt,
+    media_response_schema,
+)
 from autonomous_studio.domain.models import (
     SPECIAL_COPY_CHAR_LIMITS,
     AuthenticMediaCandidate,
@@ -217,7 +223,9 @@ class ChapterVisualSelection(Model):
         return self
 
 
-def chapter_visual_response_schema(*, partitioned: bool) -> dict:
+def chapter_visual_response_schema(
+    *, partitioned: bool, authentic_media_enabled: bool = True
+) -> dict:
     """Request creative image direction; Studio supplies the approved speech."""
     model = ChapterVisualSelection if partitioned else ChapterVisualPlanDraft
     schema = model.model_json_schema()
@@ -225,7 +233,7 @@ def chapter_visual_response_schema(*, partitioned: bool) -> dict:
     direction.get("properties", {}).pop("spoken_idea", None)
     if "required" in direction:
         direction["required"] = [key for key in direction["required"] if key != "spoken_idea"]
-    return schema
+    return media_response_schema(schema, authentic_media_enabled)
 
 
 def bind_approved_image_speech(chapter, payload: dict) -> dict:
@@ -345,6 +353,11 @@ class VisualBeatSelection(LegacySourceTagModel):
         if self.design_choice is None:
             return self
         family, treatment = self.design_choice.value.split("/", 1)
+        if (family, treatment) == ("journey", "route"):
+            for cue in self.reveal_cues:
+                cue.label = re.sub(r"\s*→\s*", " to ", cue.label)
+                if cue.short_label:
+                    cue.short_label = re.sub(r"\s*→\s*", " to ", cue.short_label)
         slots = screen_slot_contract(family, treatment)
         roles = (
             self.screen_blueprint.community_roles
@@ -1602,7 +1615,8 @@ def _block_slice(blocks, index: int, count: int) -> list[str]:
 
 class MockLongFormVisualPlanner:
     async def plan(
-        self, spec: LongFormSpec, policy: LongFormVisualPolicy, feedback: list[str]
+        self, spec: LongFormSpec, policy: LongFormVisualPolicy, feedback: list[str],
+        *, authentic_media_enabled: bool = True,
     ) -> LongFormVisualPlanDraft:
         total = min(
             policy.maximum_visual_beats,
@@ -1625,6 +1639,8 @@ class MockLongFormVisualPlanner:
                 beat_id = f"{chapter.id}_visual_{index + 1}"
                 asset_id = f"{chapter.id}_asset_{index + 1}"
                 visual_type = visual_cycle[(chapter.order + index - 1) % len(visual_cycle)]
+                if visual_type == "authentic_image" and not authentic_media_enabled:
+                    visual_type = "generated_image"
                 if (
                     visual_type == "authentic_image"
                     and authentic_used >= policy.maximum_authentic_candidates
@@ -1634,6 +1650,8 @@ class MockLongFormVisualPlanner:
                     visual_type == "generated_image"
                     and generated_used >= policy.maximum_generated_requests
                 ):
+                    if not authentic_media_enabled:
+                        raise ValueError("visual plan exceeds the generated-image request budget")
                     visual_type = "timeline"
                 block_ids = _block_slice(chapter.narration_blocks, index, count)
                 anchor_block = next(
@@ -2228,7 +2246,9 @@ def materialize_visual_plan(
     image_model: str = "gpt-image-2",
     authentic_failures: dict[str, str] | None = None,
     allow_partial: bool = False,
+    authentic_media_enabled: bool = True,
 ) -> tuple[LongFormSpec, LongFormVisualPlan]:
+    enforce_media_policy(authentic_media_enabled, draft.assets, draft.beats)
     authentic_failures = authentic_failures or {}
     if not draft.beats:
         raise ValueError("visual plan has no spoken visual beats")
@@ -2609,6 +2629,7 @@ class OpenAILongFormVisualPlanner:
         feedback: list[str],
         *,
         original_chapters=None,
+        authentic_media_enabled: bool = True,
     ) -> LongFormVisualPlanDraft:
         """Keep each response below the provider output ceiling and repair locally."""
         chunks: list[ChapterVisualPlanDraft] = []
@@ -2673,10 +2694,14 @@ class OpenAILongFormVisualPlanner:
                 "Keep the supplied established_style "
                 "when present. The first beat of the first chapter must be an image-led "
                 "visual hook. Consider an image-led scene and each feasible designed "
-                "treatment as first-class choices. Use a sourced authentic image when an "
+                "treatment as first-class choices. "
+                + ("Use a sourced authentic image when an "
                 "appropriate, rights-reviewed picture of a real person, place or object "
                 "may exist, or a generated contemporary editorial image for a concrete "
-                "visual idea without a suitable authentic image. Choose a designed scene "
+                "visual idea without a suitable authentic image. "
+                   if authentic_media_enabled else "")
+                + media_policy_prompt(authentic_media_enabled)
+                + "Choose a designed scene "
                 "when explicit geometry, chronology, changing states, quantities or "
                 "branches are needed to understand the speech. "
                 "When a spoken beat concerns injury, illness, violence or other human harm, "
@@ -2698,10 +2723,12 @@ class OpenAILongFormVisualPlanner:
                 "Do not target an image percentage or spend the budget for its own sake. "
                 "If no family fits, choose an honest image when one can express the beat, "
                 "not an unrelated code scene. "
-                "Every authentic_image fallback_prompt must describe "
+                + ("Every authentic_image fallback_prompt must describe "
                 "a concrete contemporary editorial illustration that can actually be "
                 "generated without inventing a historical photo, person, document or "
-                "source; never write a search instruction as its fallback. If no honest "
+                "source; never write a search instruction as its fallback. "
+                   if authentic_media_enabled else "")
+                + "If no honest "
                 "illustration or matching designed treatment can convey a beat, fail "
                 "planning rather than assign an unrelated treatment. "
                 "For every ordinary beat, fill mode_assessment BEFORE deciding visual_type. "
@@ -2762,12 +2789,22 @@ class OpenAILongFormVisualPlanner:
             )
             if getattr(self.client, "longform_creative_policy", None) is not None:
                 instruction += (
-                    "For every generated_image request and every authentic_image fallback, "
-                    "fill direction/fallback_direction with one concrete visual moment. "
+                    ("For every generated_image request and every authentic_image fallback, "
+                     if authentic_media_enabled else "For every generated_image request, ")
+                    + "fill direction/fallback_direction with one concrete visual moment. "
                     "If the opening beat is image-led, set hook_headline to a concise, "
                     "truthful question or intriguing statement grounded in its first "
-                    "spoken sentence. Set thumbnail_headline to a related concise promise; "
-                    "these fields are renderer typography, not text for the image model. "
+                    "spoken sentence and the approved story promise. Set thumbnail_headline to "
+                    "one concise headline for the thumbnail. The eventual video title is a "
+                    "separate publication field, never a second headline on the image. "
+                    "The opening, thumbnail headline and eventual title must convey the same "
+                    "honest story promise without needing identical words. Make the actual "
+                    "focal subject prominent, recognizable at thumbnail size, and unobscured. "
+                    "Reserve quiet space in the declared image-direction text_zone, placing "
+                    "the subject on the opposite side; coordinate focal_placement and "
+                    "overlay_safe_region with it and retain motion-safe margins. Do not "
+                    "reveal the central answer prematurely merely to label the picture. "
+                    "These fields are renderer typography; request clean art with no baked text. "
                     "Leave both fields empty on later beats. Prefer an image-led first "
                     "beat when a truthful single focal scene can convey that promise. "
                     "For a predicted, disputed, or hypothetical event, retain that "
@@ -2937,6 +2974,7 @@ class OpenAILongFormVisualPlanner:
                     for item in (original_chapters or spec.chapters)
                     if item.id != chapter.id
                 ],
+                "authentic_media_enabled": authentic_media_enabled,
                 "remaining_generated_requests": (
                     policy.maximum_generated_requests - generated_count
                 ),
@@ -2966,15 +3004,21 @@ class OpenAILongFormVisualPlanner:
                     instruction
                     + json.dumps(payload, ensure_ascii=False)
                     + ("\nRepair only this chapter: " + failure if failure else ""),
-                    schema=chapter_visual_response_schema(partitioned=partition is not None),
+                    schema=chapter_visual_response_schema(
+                        partitioned=partition is not None,
+                        authentic_media_enabled=authentic_media_enabled,
+                    ),
                     background=True,
                     reasoning_effort="medium",
                 )
                 tag_last_trace(self.client, chapter_id=chapter.id)
                 try:
-                    payload_with_speech = bind_approved_image_speech(
-                        chapter, json.loads(output_text(response))
+                    raw_payload = json.loads(output_text(response))
+                    enforce_media_policy(
+                        authentic_media_enabled, raw_payload.get("assets", []),
+                        raw_payload.get("beats", []),
                     )
+                    payload_with_speech = bind_approved_image_speech(chapter, raw_payload)
                     if partition is not None:
                         selection = ChapterVisualSelection.model_validate(payload_with_speech)
                         if selection.blocked_beat_id:
@@ -2989,6 +3033,7 @@ class OpenAILongFormVisualPlanner:
                         chunk = assemble_visual_selection(selection)
                     else:
                         chunk = ChapterVisualPlanDraft.model_validate(payload_with_speech)
+                    enforce_media_policy(authentic_media_enabled, chunk.assets, chunk.beats)
                     if partition is not None:
                         validate_partition_completion(chapter, chunk, partition, menu)
                     beat_ids = [beat.id for beat in chunk.beats]
@@ -3022,6 +3067,9 @@ class OpenAILongFormVisualPlanner:
                     chunks.append(chunk)
                     break
                 except (ValueError, ValidationError) as exc:
+                    if isinstance(exc, MediaPolicyError):
+                        self.client.reject_last(str(exc))
+                        raise
                     failure = str(exc)[:1400]
                     self.client.reject_last(failure)
                     if attempt == attempts - 1:
@@ -3166,7 +3214,8 @@ class OpenAILongFormVisualPlanner:
         return draft
 
     async def plan(
-        self, spec: LongFormSpec, policy: LongFormVisualPolicy, feedback: list[str]
+        self, spec: LongFormSpec, policy: LongFormVisualPolicy, feedback: list[str],
+        *, authentic_media_enabled: bool = True,
     ) -> LongFormVisualPlanDraft:
         prompt_spec = spec.model_copy(deep=True)
         prompt_spec.treatment_summary = remove_image_quotas(prompt_spec.treatment_summary)
@@ -3175,4 +3224,6 @@ class OpenAILongFormVisualPlanner:
         feedback = [
             clean for item in feedback if (clean := remove_image_quotas(item, clauses=True))
         ]
-        return await self._plan_by_chapter(prompt_spec, policy, feedback)
+        return await self._plan_by_chapter(
+            prompt_spec, policy, feedback, authentic_media_enabled=authentic_media_enabled
+        )

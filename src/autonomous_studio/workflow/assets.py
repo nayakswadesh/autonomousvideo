@@ -6,6 +6,11 @@ import shutil
 from pathlib import Path
 
 from autonomous_studio.audio.mixer import pcm_metrics
+from autonomous_studio.domain.media_policy import (
+    MediaPolicyError,
+    authentic_media_enabled,
+    enforce_media_policy,
+)
 from autonomous_studio.domain.models import (
     AssetPlan,
     GeneratedVisual,
@@ -148,6 +153,8 @@ async def prepare_assets(studio, project, output):
                 project.asset_plan = validate_asset_plan(project, plan)
                 break
             except ValueError as exc:
+                if isinstance(exc, MediaPolicyError):
+                    raise
                 feedback = str(exc)[:500]
                 studio.record_trace(
                     project, output, f"asset-planner-attempt-{project.asset_plan_attempts}"
@@ -175,6 +182,7 @@ async def prepare_assets(studio, project, output):
         studio.record_trace(project, output, "asset-planner")
         repo.save(project, "asset_plan_prepared", {"version": project.version})
     plan = project.asset_plan
+    enforce_media_policy(authentic_media_enabled(project), plan.images, plan.display)
     music_direction = project.spec.brief.music
     music_direction.mood = plan.music_mood
     music_direction.energy = plan.music_energy
@@ -244,8 +252,8 @@ async def prepare_assets(studio, project, output):
         source_type = image.source_type
         original_artifact_id = None
         if source_type == "archival":
-            from autonomous_studio.providers.http import HTTP
             from autonomous_studio.providers.archival_relevance import OpenAIArchivalVerifier
+            from autonomous_studio.providers.http import HTTP
 
             verifier = OpenAIArchivalVerifier(studio.live_client) if studio.live_client else None
             media = studio.media or WikimediaCommonsMedia(

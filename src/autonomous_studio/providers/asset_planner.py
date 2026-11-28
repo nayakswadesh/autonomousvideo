@@ -2,9 +2,16 @@ import json
 import re
 from decimal import Decimal
 
+from autonomous_studio.domain.media_policy import (
+    authentic_media_enabled,
+    enforce_media_policy,
+    media_policy_prompt,
+    media_response_schema,
+)
 from autonomous_studio.domain.models import AssetPlan, Presentation
 from autonomous_studio.providers.openai import director_context, output_text
-from autonomous_studio.rendering.editorial import caption_sample_progresses, scene
+from autonomous_studio.rendering.editorial import scene
+from autonomous_studio.rendering.short_captions import caption_progresses, estimated_caption_cards
 
 
 def numeric_values(text):
@@ -112,6 +119,7 @@ def normalize_asset_plan(project, plan):
 
 
 def validate_asset_plan(project, plan):
+    enforce_media_policy(authentic_media_enabled(project), plan.images, plan.display)
     if sum(image.source_type == "generated" for image in plan.images) > (
         project.auto_assets.max_image_requests
     ):
@@ -175,8 +183,9 @@ def validate_asset_plan(project, plan):
         original_numbers = shot_number_values(shot, EDITORIAL_NUMBER_FIELDS)
         if not numeric_values(replacement) <= original_numbers:
             raise ValueError(f"{shot.id} display copy introduced unsupported numeric values")
-        for p in caption_sample_progresses(preview, shot):
-            scene(preview, shot, p)
+        captions = estimated_caption_cards(preview, shot)
+        for p in caption_progresses(shot, captions) | {0.5}:
+            scene(preview, shot, p, captions=captions)
     by_look = {look.shot_id: look for look in plan.display}
     by_image = {shot_id: image for image in plan.images for shot_id in image.shot_ids}
     for shot_id, planned in by_image.items():
@@ -281,6 +290,7 @@ class OpenAIAssetPlanner:
             if project.spec.brief.production_mode == "full"
             else "10–15 second"
         )
+        enabled = authentic_media_enabled(project)
         prompt = (
             f"You are the art director for a {duration_label} vertical documentary. "
             "Return an asset "
@@ -289,11 +299,13 @@ class OpenAIAssetPlanner:
             f"{project.auto_assets.max_image_requests} generated images. "
             "Each image may serve multiple consecutive shots when they genuinely share one "
             "setting or subject; each shot may use at most one image. Every narrated shot must "
-            "declare a visual_strategy. Prefer source_type=archival for a named real person, "
+            "declare a visual_strategy. "
+            + ("Prefer source_type=archival for a named real person, "
             "place, building, object or documented historical event when a real image improves "
             "recognition or credibility; provide a concrete neutral search_query and use the "
-            "matching archival_image strategy. "
-            "Write visual_requirement for each image: what must visibly appear, the required "
+            "matching archival_image strategy. " if enabled else "")
+            + media_policy_prompt(enabled)
+            + "Write visual_requirement for each image: what must visibly appear, the required "
             "image form (for example a photograph or an illustration), and unsuitable content "
             "to exclude for this scene. This is distinct from search_query: matching search "
             "words or a compatible licence does not prove visual relevance. Do not request "
@@ -309,13 +321,22 @@ class OpenAIAssetPlanner:
             "narration. A generated scientific illustration "
             "must be conceptual, not invented documentary evidence or an exact micrograph. "
             "Use source_type=generated for conceptual or "
-            "otherwise unsuitable scenes and leave search_query empty. Use generated_image or "
-            "archival_image for title/hero/rank/outro scenes, the matching generated or archival "
-            "metric/timeline/chart overlay strategy for data scenes. A metric_pair can use "
-            "image_with_metric_overlay, archival_image_with_metric_overlay or diagram. "
-            "For qualitative_comparison, study_design and metric_set scenes, prefer "
-            "image_with_diagram_overlay or archival_image_with_diagram_overlay; diagram "
-            "remains available for a justified standalone scene. These are explanatory "
+            "otherwise unsuitable scenes and leave search_query empty. "
+            + (
+                "Use generated_image or archival_image for title/hero/rank/outro scenes, "
+                "the matching generated or archival metric/timeline/chart overlay strategy "
+                "for data scenes. A metric_pair can use image_with_metric_overlay, "
+                "archival_image_with_metric_overlay or diagram. For qualitative_comparison, "
+                "study_design and metric_set scenes, prefer image_with_diagram_overlay or "
+                "archival_image_with_diagram_overlay; diagram "
+                if enabled else
+                "Use generated_image for title/hero/rank/outro scenes, and matching generated "
+                "metric/timeline/chart overlay strategies for data scenes. A metric_pair can "
+                "use image_with_metric_overlay or diagram. For qualitative_comparison, "
+                "study_design and metric_set scenes, prefer "
+                "image_with_diagram_overlay; diagram "
+            )
+            + "remains available for a justified standalone scene. These are explanatory "
             "graphics, not numerical bar charts or dated timelines. Prefer a relevant image "
             "background for code-rendered overlays when it keeps the subject visible or "
             "provides useful setting, orientation or visual continuity. An image need not "
@@ -365,6 +386,7 @@ class OpenAIAssetPlanner:
             "tragedy and avoid sensational scoring. No URLs or paths.\n"
             + json.dumps(
                 {
+                    "authentic_media_enabled": enabled,
                     "topic": project.spec.brief.topic,
                     "story": {
                         "brief": director_context(project.spec.brief),
@@ -399,10 +421,14 @@ class OpenAIAssetPlanner:
                 )
             ),
             prompt,
-            schema=AssetPlan.model_json_schema(),
+            schema=media_response_schema(AssetPlan.model_json_schema(), enabled),
         )
         try:
-            plan = normalize_asset_plan(project, AssetPlan.model_validate_json(output_text(raw)))
+            payload = json.loads(output_text(raw))
+            enforce_media_policy(
+                enabled, payload.get("images", []), payload.get("display", [])
+            )
+            plan = normalize_asset_plan(project, AssetPlan.model_validate(payload))
             return validate_asset_plan(project, plan)
         except (ValueError, TypeError) as exc:
             self.client.reject_last(exc)

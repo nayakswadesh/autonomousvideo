@@ -1,10 +1,18 @@
 """Exempt the approved audience close, not factual scenes or unknown provenance."""
 
+import json
 from copy import deepcopy
 
 import pytest
 
+from autonomous_studio.audio.alignment import estimated_words
 from autonomous_studio.domain.motion import MotionPlan, validate_motion_plan
+from autonomous_studio.domain.semantic import SemanticDecision, SemanticDecisionBatch
+from autonomous_studio.workflow.semantic_integration import (
+    apply_semantic_decisions,
+    validate_decision_inputs,
+)
+from autonomous_studio.workflow.semantic_scene_contract import build_scene_contract
 
 
 def fixture():
@@ -147,3 +155,73 @@ def test_compiled_community_close_retains_the_same_narrow_exemption():
     shot["scene"]["treatment"] = "recap_grid"
     with pytest.raises(ValueError, match="needs claim IDs"):
         validate_motion_plan(MotionPlan.model_validate(plan), project, windows)
+
+
+def semantic_fixture():
+    project, plan, windows = fixture()
+    windows[0]["words"] = estimated_words(
+        project["spec"]["chapters"][0]["narration_blocks"][0]["text"],
+        4,
+    )
+    beat = project["spec"]["chapters"][0]["visual_beats"][0]
+    beat.update(
+        screen_title="Your response",
+        overlay_text=["Which change surprised you?"],
+        overlay_anchors=["Which change surprised you"],
+        screen_blueprint={
+            "supporting_copy": [""],
+            "special_copy": {},
+            "community_roles": ["comment"],
+            "graphic_intents": [
+                {"mode": "none", "subject": "", "state": "", "visual_change": "none"}
+            ],
+        },
+    )
+    contract = build_scene_contract(beat, "editorial_close", "community_close")
+    scene = contract.assemble(
+        {"actions": [{}]},
+        beat=beat,
+        narration=project["spec"]["chapters"][0]["narration_blocks"][0]["text"],
+        topic="A changing animal",
+        duration=4,
+    )
+    scene["actions"][0]["at"] = 0.1
+    batch = SemanticDecisionBatch(
+        schema_version=2,
+        chapter_id="ch1",
+        decisions=[
+            SemanticDecision(
+                beat_id="close",
+                mode="diagram",
+                scene_json=json.dumps(scene),
+                chosen_because="Preserve the approved audience invitation.",
+                rejected_alternative="No scientific claim is made in this audience close.",
+            ),
+        ],
+    )
+    return project, MotionPlan.model_validate(plan), windows, batch
+
+
+def test_uncited_close_passes_full_semantic_input_and_motion_compilation():
+    project, base, windows, batch = semantic_fixture()
+    before = deepcopy(project)
+    result, report = apply_semantic_decisions(project, "ch1", base, windows, batch)
+    assert report["applied"] == 1
+    assert result.shots[0].kind == "semantic_diagram"
+    assert result.shots[0].claim_ids == []
+    assert project == before
+
+
+@pytest.mark.parametrize("changed", ["narration", "label"])
+def test_uncited_scene_must_still_preserve_approved_speech_and_labels(changed):
+    project, base, _, batch = semantic_fixture()
+    scene = json.loads(batch.decisions[0].scene_json)
+    if changed == "narration":
+        scene["narration"] += " An unapproved sentence."
+        error = "changed approved narration"
+    else:
+        scene["actions"][0]["label"] = "A different question"
+        error = "changed approved reveal copy"
+    batch.decisions[0].scene_json = json.dumps(scene)
+    with pytest.raises(ValueError, match=error):
+        validate_decision_inputs(project, "ch1", batch, base)
